@@ -126,6 +126,60 @@ void main() {
     });
   });
 
+  group('ChatMessage JSON', () {
+    test('roundtrips all fields', () {
+      final message = ChatMessage(
+        agentName: 'Alice',
+        text: 'hi',
+        at: DateTime(2026, 1, 2, 12, 5),
+        isError: true,
+        isSteer: true,
+      );
+      final restored = ChatMessage.fromJson(message.toJson());
+      expect(restored.agentName, 'Alice');
+      expect(restored.text, 'hi');
+      expect(restored.at, DateTime(2026, 1, 2, 12, 5));
+      expect(restored.isError, isTrue);
+      expect(restored.isSteer, isTrue);
+    });
+
+    test('missing fields default safely', () {
+      final restored = ChatMessage.fromJson(const <String, dynamic>{});
+      expect(restored.text, '');
+      expect(restored.agentName, isNull);
+      expect(restored.isError, isFalse);
+      expect(restored.isSteer, isFalse);
+    });
+  });
+
+  group('Conversation JSON', () {
+    test('roundtrips config and messages', () {
+      final conversation = Conversation(
+        id: 'c1',
+        title: 'Alice & Bob',
+        createdAt: DateTime(2026, 1, 1),
+        updatedAt: DateTime(2026, 1, 2),
+        config: RunConfig(
+          agents: [AgentConfig(name: 'Alice', model: 'm1')],
+          webSearchEnabled: true,
+        ),
+        messages: [
+          ChatMessage(
+            agentName: 'Alice',
+            text: 'hi',
+            at: DateTime(2026, 1, 1, 10),
+          ),
+        ],
+      );
+      final restored = Conversation.fromJson(conversation.toJson());
+      expect(restored.id, 'c1');
+      expect(restored.title, 'Alice & Bob');
+      expect(restored.config.webSearchEnabled, isTrue);
+      expect(restored.messages.single.text, 'hi');
+      expect(restored.messages.single.agentName, 'Alice');
+    });
+  });
+
   group('RunConfig', () {
     test('JSON roundtrip keeps values and defaults WBC to 15', () {
       final run = RunConfig(

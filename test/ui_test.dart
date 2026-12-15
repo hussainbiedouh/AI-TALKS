@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:ai_talks/background_keep_alive.dart';
+import 'package:ai_talks/conversation_store.dart';
 import 'package:ai_talks/google_search.dart';
 import 'package:ai_talks/instruction_enhancer.dart';
 import 'package:ai_talks/models.dart';
@@ -218,17 +219,15 @@ void main() {
         onOpenSettings: () {},
         onStart: (_) {},
       )));
-      expect(find.text('Agents (1)'), findsOneWidget);
       expect(find.byKey(const ValueKey('agent-name-1')), findsNothing);
 
       await tester.tap(find.byIcon(Icons.add));
       await tester.pump();
-      expect(find.text('Agents (2)'), findsOneWidget);
       expect(find.byKey(const ValueKey('agent-name-1')), findsOneWidget);
 
       await tester.tap(find.byIcon(Icons.remove));
       await tester.pump();
-      expect(find.text('Agents (1)'), findsOneWidget);
+      expect(find.byKey(const ValueKey('agent-name-1')), findsNothing);
 
       final removeButton = tester.widget<IconButton>(
         find.widgetWithIcon(IconButton, Icons.remove),
@@ -406,6 +405,62 @@ void main() {
 
       await tester.tap(find.text('Start simulation'));
       expect(started!.agents.single.voiceSpeed, 2.0);
+    });
+
+    testWidgets('scenario bar loads and saves with injected callbacks',
+        (tester) async {
+      _enlargeSurface(tester);
+      String? savedName;
+      RunConfig? savedConfig;
+      String? deletedId;
+      final scenario = SavedScenario(
+        id: 's1',
+        name: 'Debate',
+        config: RunConfig(
+          environmentInstructions: 'Argue both sides',
+          agents: [AgentConfig(name: 'Bob', model: 'm1')],
+          turnOrder: TurnOrder.random,
+          waitBetweenCallsSeconds: 3,
+        ),
+      );
+      await tester.pumpWidget(_wrap(SetupPanel(
+        initialConfig: RunConfig(
+          agents: [AgentConfig(name: 'Alice', model: 'm1')],
+        ),
+        modelIds: const ['m1'],
+        hasEndpoint: true,
+        onOpenSettings: () {},
+        onStart: (_) {},
+        scenarios: [scenario],
+        onSaveScenario: (name, config) {
+          savedName = name;
+          savedConfig = config;
+        },
+        onDeleteScenario: (id) => deletedId = id,
+      )));
+
+      // Loading a scenario fills the form.
+      await tester.tap(find.byKey(const ValueKey('scenario-dropdown')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Debate').last);
+      await tester.pumpAndSettle();
+      expect(find.text('Argue both sides'), findsOneWidget);
+      expect(find.text('Bob'), findsOneWidget);
+
+      // Saving pre-fills the loaded name.
+      await tester.tap(find.byKey(const ValueKey('scenario-save')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Save').last);
+      await tester.pumpAndSettle();
+      expect(savedName, 'Debate');
+      expect(savedConfig!.turnOrder, TurnOrder.random);
+      expect(savedConfig!.agents.single.name, 'Bob');
+      expect(savedConfig!.waitBetweenCallsSeconds, 3);
+
+      // Deleting removes the loaded scenario.
+      await tester.tap(find.byKey(const ValueKey('scenario-delete')));
+      await tester.pump();
+      expect(deletedId, 's1');
     });
 
     testWidgets('web search toggle is disabled without a Google key',
@@ -1123,6 +1178,191 @@ void main() {
       expect(_backdropWidget(tester).duration, Duration.zero);
       expect(_backdropTarget(tester), equals(before));
       await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('drawer lists newest first and opens a conversation',
+        (tester) async {
+      _enlargeSurface(tester);
+      _useInMemoryPrefs();
+      final store = await SettingsStore.load();
+      final conversations = ConversationStore.open();
+      await conversations.upsert(Conversation(
+        id: 'old',
+        title: 'Older',
+        createdAt: DateTime(2026, 1, 1),
+        updatedAt: DateTime(2026, 1, 1),
+        config: RunConfig(agents: [AgentConfig(name: 'Alice', model: 'm1')]),
+        messages: [
+          ChatMessage(
+            agentName: 'Alice',
+            text: 'old message',
+            at: DateTime(2026, 1, 1),
+          ),
+        ],
+      ));
+      await conversations.upsert(Conversation(
+        id: 'new',
+        title: 'Newer',
+        createdAt: DateTime(2026, 1, 2),
+        updatedAt: DateTime(2026, 1, 2),
+        config: RunConfig(agents: [AgentConfig(name: 'Bob', model: 'm1')]),
+        messages: [
+          ChatMessage(
+            agentName: 'Bob',
+            text: 'new message',
+            at: DateTime(2026, 1, 2),
+          ),
+        ],
+      ));
+
+      await tester.pumpWidget(MaterialApp(
+        home: HomeScreen(
+          store: store,
+          tts: TtsService(tts: FakeTts()),
+          keepAlive: FakeKeepAlive(),
+          conversations: conversations,
+        ),
+      ));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byIcon(Icons.menu));
+      await tester.pumpAndSettle();
+      expect(find.text('Newer'), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.text('Newer')).dy,
+        lessThan(tester.getTopLeft(find.text('Older')).dy),
+      );
+
+      await tester.tap(find.text('Older'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('old message', findRichText: true),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('opening a conversation replaces the cached bubbles',
+        (tester) async {
+      _enlargeSurface(tester);
+      _useInMemoryPrefs();
+      final store = await SettingsStore.load();
+      await store.setEndpoint('https://x/v1');
+      await store.setApiKey('key');
+      await store.setModels(['m1']);
+      final conversations = ConversationStore.open();
+      await conversations.upsert(Conversation(
+        id: 'c1',
+        title: 'Saved',
+        createdAt: DateTime(2026, 1, 1),
+        updatedAt: DateTime(2026, 1, 1),
+        config: RunConfig(agents: [AgentConfig(name: 'Bob', model: 'm1')]),
+        messages: [
+          ChatMessage(
+            agentName: 'Bob',
+            text: 'saved message',
+            at: DateTime(2026, 1, 1),
+          ),
+        ],
+      ));
+
+      await tester.pumpWidget(MaterialApp(
+        home: HomeScreen(
+          store: store,
+          tts: TtsService(tts: FakeTts()),
+          keepAlive: FakeKeepAlive(),
+          conversations: conversations,
+        ),
+      ));
+      await tester.pumpAndSettle();
+
+      // One error message, so the saved conversation has the same count.
+      await tester.tap(find.text('Start simulation'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('saved message', findRichText: true),
+        findsNothing,
+      );
+
+      await tester.tap(find.byIcon(Icons.menu));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Saved'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('saved message', findRichText: true),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('continue reports a missing endpoint instead of crashing',
+        (tester) async {
+      _enlargeSurface(tester);
+      _useInMemoryPrefs();
+      final store = await SettingsStore.load(); // no endpoint
+      final conversations = ConversationStore.open();
+      await conversations.upsert(Conversation(
+        id: 'c1',
+        title: 'Saved',
+        createdAt: DateTime(2026, 1, 1),
+        updatedAt: DateTime(2026, 1, 1),
+        config: RunConfig(agents: [AgentConfig(name: 'Bob', model: 'm1')]),
+        messages: [
+          ChatMessage(
+            agentName: 'Bob',
+            text: 'saved message',
+            at: DateTime(2026, 1, 1),
+          ),
+        ],
+      ));
+
+      await tester.pumpWidget(MaterialApp(
+        home: HomeScreen(
+          store: store,
+          tts: TtsService(tts: FakeTts()),
+          keepAlive: FakeKeepAlive(),
+          conversations: conversations,
+        ),
+      ));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(Icons.menu));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Saved'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('continue-run')));
+      await tester.pump();
+      expect(find.textContaining('Could not continue'), findsOneWidget);
+    });
+
+    testWidgets('a run is auto-saved as a conversation', (tester) async {
+      _enlargeSurface(tester);
+      _useInMemoryPrefs();
+      final store = await SettingsStore.load();
+      await store.setEndpoint('https://x/v1');
+      await store.setApiKey('key');
+      await store.setModels(['m1']);
+      final conversations = ConversationStore.open();
+
+      await tester.pumpWidget(MaterialApp(
+        home: HomeScreen(
+          store: store,
+          tts: TtsService(tts: FakeTts()),
+          keepAlive: FakeKeepAlive(),
+          conversations: conversations,
+        ),
+      ));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Start simulation'));
+      await tester.pump();
+      // The test HttpClient answers 400, so the run ends right after.
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
+
+      final saved = await conversations.listNewestFirst();
+      expect(saved, hasLength(1));
+      expect(saved.single.title, contains('Agent 1'));
+      expect(saved.single.messages, hasLength(1)); // the error line
     });
 
     testWidgets('starts and stops background keep-alive with the run',

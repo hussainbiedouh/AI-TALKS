@@ -43,6 +43,8 @@ class StatusBar extends StatelessWidget {
         text =
             '${detail ?? 'Retrying'} - retry in ${seconds}s (attempt $retryAttempt)';
         busy = true;
+      case EngineStatus.paused:
+        text = 'Paused';
       case EngineStatus.idle:
         text = 'Stopped';
     }
@@ -60,9 +62,11 @@ class StatusBar extends StatelessWidget {
           )
         else
           Icon(
-            status == EngineStatus.idle
-                ? Icons.stop_circle_outlined
-                : Icons.schedule,
+            switch (status) {
+              EngineStatus.idle => Icons.stop_circle_outlined,
+              EngineStatus.paused => Icons.pause_circle_outline,
+              _ => Icons.schedule,
+            },
             size: 16,
             color: theme.colorScheme.onSurfaceVariant,
           ),

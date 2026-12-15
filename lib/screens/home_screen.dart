@@ -4,10 +4,12 @@ import 'package:flutter/material.dart';
 
 import '../api_client.dart';
 import '../background_keep_alive.dart';
+import '../conversation_store.dart';
 import '../google_search.dart';
 import '../instruction_enhancer.dart';
 import '../models.dart';
 import '../retry.dart';
+import '../scenario_store.dart';
 import '../settings_store.dart';
 import '../simulation_engine.dart';
 import '../tts_service.dart';
@@ -24,12 +26,16 @@ class HomeScreen extends StatefulWidget {
     this.tts,
     this.themeMode,
     this.keepAlive,
+    this.scenarios,
+    this.conversations,
   });
 
   final SettingsStore? store;
   final TtsService? tts;
   final ValueNotifier<ThemeMode>? themeMode;
   final BackgroundKeepAlive? keepAlive;
+  final ScenarioStore? scenarios;
+  final ConversationStore? conversations;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -105,14 +111,27 @@ class _HomeScreenState extends State<HomeScreen> {
   // Run state for the steer/action rows: unlike the engine itself, it does not
   // notify on the 1s countdown tick.
   final ValueNotifier<bool> _running = ValueNotifier<bool>(false);
+  final ValueNotifier<bool> _paused = ValueNotifier<bool>(false);
   late final BackgroundKeepAlive _keepAlive;
   bool _keepAliveActive = false;
+  late final ScenarioStore _scenarios;
+  late final ConversationStore _conversations;
+  List<SavedScenario> _savedScenarios = const [];
+  List<Conversation> _conversationList = const [];
+  Conversation? _activeConversation;
+  // Chained so read-modify-write conversation upserts never interleave.
+  Future<void> _saveChain = Future<void>.value();
+  EngineStatus _lastEngineStatus = EngineStatus.idle;
 
   @override
   void initState() {
     super.initState();
     _tts = widget.tts ?? TtsService();
     _keepAlive = widget.keepAlive ?? createBackgroundKeepAlive();
+    _scenarios = widget.scenarios ?? ScenarioStore.open();
+    _conversations = widget.conversations ?? ConversationStore.open();
+    unawaited(_loadScenarios());
+    unawaited(_loadConversations());
     // A missing/erroring TTS engine must not break the app.
     unawaited(_tts.init().catchError((Object _) {}));
     unawaited(_loadVoices());
@@ -160,6 +179,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _steerController.dispose();
     _messageRevision.dispose();
     _running.dispose();
+    _paused.dispose();
     super.dispose();
   }
 
@@ -255,6 +275,160 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  Future<void> _loadScenarios() async {
+    try {
+      final scenarios = await _scenarios.list();
+      if (!mounted) return;
+      setState(() => _savedScenarios = scenarios);
+    } catch (_) {
+      // Saved scenarios are optional: a broken store must not break setup.
+    }
+  }
+
+  Future<void> _loadConversations() async {
+    try {
+      final conversations = await _conversations.listNewestFirst();
+      if (!mounted) return;
+      setState(() => _conversationList = conversations);
+    } catch (_) {
+      // Same: the drawer just stays empty.
+    }
+  }
+
+  Future<void> _saveScenario(String name, RunConfig config) async {
+    final index = _savedScenarios.indexWhere((scenario) => scenario.name == name);
+    try {
+      await _scenarios.upsert(SavedScenario(
+        id: index >= 0
+            ? _savedScenarios[index].id
+            : DateTime.now().microsecondsSinceEpoch.toString(),
+        name: name,
+        config: RunConfig.fromJson(config.toJson()),
+      ));
+      await _loadScenarios();
+    } catch (_) {
+      // Ignore: a failed save leaves the previous list in place.
+    }
+  }
+
+  Future<void> _deleteScenario(String id) async {
+    try {
+      await _scenarios.delete(id);
+      await _loadScenarios();
+    } catch (_) {}
+  }
+
+  /// Persists the live conversation after each message/steer and on pause or
+  /// stop.
+  void _saveActiveConversation() {
+    final conversation = _activeConversation;
+    if (conversation == null) return;
+    conversation.messages = List<ChatMessage>.of(_engine.messages);
+    final config = _engine.config;
+    if (config != null) {
+      conversation.config = RunConfig.fromJson(config.toJson());
+    }
+    conversation.updatedAt = DateTime.now();
+    _saveChain = _saveChain
+        .then((_) => _conversations.upsert(conversation))
+        .then((_) async {
+      final list = await _conversations.listNewestFirst();
+      if (!mounted) return;
+      setState(() => _conversationList = list);
+    }).catchError((Object _) {});
+  }
+
+  String _autoTitle(RunConfig config) {
+    final names = [
+      for (final agent in config.agents)
+        if (agent.name.trim().isNotEmpty) agent.name.trim(),
+    ];
+    final now = DateTime.now();
+    final date = '${_months[now.month - 1]} ${now.day}';
+    return names.isEmpty
+        ? 'Conversation · $date'
+        : '${names.join(' & ')} · $date';
+  }
+
+  static const List<String> _months = [
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+  ];
+
+  String _relativeTime(DateTime at) {
+    final delta = DateTime.now().difference(at);
+    if (delta.inMinutes < 1) return 'now';
+    if (delta.inHours < 1) return '${delta.inMinutes}m ago';
+    if (delta.inDays < 1) return '${delta.inHours}h ago';
+    return '${delta.inDays}d ago';
+  }
+
+  void _openConversation(Conversation conversation) {
+    Navigator.of(context).pop(); // close the drawer
+    _engine.stop(); // the active run is already saved
+    // Reopening the current one: the live copy is newer than the drawer's.
+    final latest = _activeConversation?.id == conversation.id
+        ? _activeConversation!
+        : conversation;
+    _activeConversation = latest;
+    // The transcript is replaced, possibly by one of equal or greater length.
+    _bubbleCache.clear();
+    _lastMessageCount = 0;
+    _engine.restore(config: latest.config, messages: latest.messages);
+    setState(() {
+      _lastConfig = latest.config;
+      _showSetup = false;
+    });
+  }
+
+  void _newConversation() {
+    Navigator.of(context).pop();
+    _engine.stop();
+    setState(() {
+      _activeConversation = null;
+      _showSetup = true;
+    });
+  }
+
+  Future<void> _confirmDeleteConversation(Conversation conversation) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete conversation?'),
+        content: Text(conversation.title),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    // Cleared first: a save queued while the delete awaits must not re-add it.
+    if (_activeConversation?.id == conversation.id) _activeConversation = null;
+    // Queued behind pending upserts, otherwise a late save resurrects it.
+    _saveChain = _saveChain
+        .then((_) => _conversations.delete(conversation.id))
+        .catchError((Object _) {});
+    await _saveChain;
+    await _loadConversations();
+  }
+
+  void _continueRun() {
+    try {
+      _engine.continueRun();
+    } catch (error) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not continue: $error')),
+      );
+    }
+  }
+
   /// Starts/stops the background keep-alive with the run lifecycle. A
   /// failing platform service must never break the simulation.
   void _syncKeepAlive() {
@@ -268,21 +442,30 @@ class _HomeScreenState extends State<HomeScreen> {
   void _onEngineChanged() {
     _syncKeepAlive();
     _running.value = _engine.running; // ValueNotifier skips equal values
+    _paused.value = _engine.paused;
+    final status = _engine.status;
+    final statusChanged = status != _lastEngineStatus;
+    _lastEngineStatus = status;
+
     final count = _engine.messages.length;
-    if (count == _lastMessageCount) return;
-    if (count < _lastMessageCount) {
-      _bubbleCache.clear(); // new run: messages and accents both changed
-    } else {
-      _bubbleCache.remove(_lastMessageCount - 1); // previous newest loses its entrance animation
+    final countChanged = count != _lastMessageCount;
+    if (countChanged) {
+      if (count < _lastMessageCount) {
+        _bubbleCache.clear(); // new run: messages and accents both changed
+      } else {
+        _bubbleCache.remove(_lastMessageCount - 1); // previous newest loses its entrance animation
+      }
+      _lastMessageCount = count;
+      _messageRevision.value++;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        // Two positions: an outgoing chat still fading out shares this
+        // controller with the new one; touching it then asserts/throws.
+        if (!mounted || _scrollController.positions.length != 1) return;
+        _scrollController.jumpTo(_scrollController.position.maxScrollExtent);
+      });
     }
-    _lastMessageCount = count;
-    _messageRevision.value++;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      // Two positions: an outgoing chat still fading out shares this
-      // controller with the new one; touching it then asserts/throws.
-      if (!mounted || _scrollController.positions.length != 1) return;
-      _scrollController.jumpTo(_scrollController.position.maxScrollExtent);
-    });
+    // Save per message/steer and on pause/stop, never on the 1s tick.
+    if (countChanged || statusChanged) _saveActiveConversation();
   }
 
   Future<void> _openSettings() async {
@@ -324,8 +507,17 @@ class _HomeScreenState extends State<HomeScreen> {
     try {
       await store.setLastRunConfig(config);
       if (!mounted) return;
+      _activeConversation = Conversation(
+        id: DateTime.now().microsecondsSinceEpoch.toString(),
+        title: _autoTitle(config),
+        createdAt: DateTime.now(),
+        updatedAt: DateTime.now(),
+        config: RunConfig.fromJson(config.toJson()),
+        messages: const [],
+      );
       _engine.start(config);
       if (!mounted) return;
+      _saveActiveConversation(); // the run is saved before its first reply
       // Only leave setup once the run actually started.
       setState(() {
         _lastConfig = config;
@@ -394,7 +586,7 @@ class _HomeScreenState extends State<HomeScreen> {
   int _statusTotal() => switch (_engine.status) {
         EngineStatus.waiting => _engine.config?.waitBetweenCallsSeconds ?? 0,
         EngineStatus.retrying => RetryBackoff.delayFor(_engine.retryAttempt),
-        EngineStatus.calling || EngineStatus.idle => 0,
+        EngineStatus.calling || EngineStatus.idle || EngineStatus.paused => 0,
       };
 
   @override
@@ -411,6 +603,7 @@ class _HomeScreenState extends State<HomeScreen> {
     );
     final scaffold = Scaffold(
         backgroundColor: Colors.transparent,
+        drawer: _buildDrawer(context),
         appBar: AppBar(
           title: const Text('AI TALKS'),
           backgroundColor: Theme.of(context).colorScheme.surfaceContainer,
@@ -493,6 +686,98 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  Widget _buildDrawer(BuildContext context) {
+    final theme = Theme.of(context);
+    return Drawer(
+      child: SafeArea(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+              child: Text(
+                'AI TALKS',
+                style: theme.textTheme.titleLarge
+                    ?.copyWith(fontWeight: FontWeight.w700),
+              ),
+            ),
+            ListTile(
+              leading: const Icon(Icons.add_comment_outlined),
+              title: const Text('New conversation'),
+              onTap: _newConversation,
+            ),
+            const Divider(height: 1),
+            Expanded(
+              child: _conversationList.isEmpty
+                  ? Center(
+                      child: Text(
+                        'No saved conversations',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    )
+                  : ListView.builder(
+                      itemCount: _conversationList.length,
+                      itemBuilder: (context, index) {
+                        final conversation = _conversationList[index];
+                        final selected =
+                            conversation.id == _activeConversation?.id;
+                        final agentNames = [
+                          for (final agent in conversation.config.agents)
+                            agent.name,
+                        ].join(', ');
+                        return ListTile(
+                          selected: selected,
+                          leading: Icon(
+                            Icons.forum_outlined,
+                            color: selected
+                                ? theme.colorScheme.primary
+                                : theme.colorScheme.onSurfaceVariant,
+                          ),
+                          title: Text(
+                            conversation.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          subtitle: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '${conversation.messages.length} messages · '
+                                '${_relativeTime(conversation.updatedAt)}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              if (agentNames.isNotEmpty)
+                                Text(
+                                  agentNames,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.labelSmall?.copyWith(
+                                    color: theme.colorScheme.onSurfaceVariant,
+                                  ),
+                                ),
+                            ],
+                          ),
+                          isThreeLine: agentNames.isNotEmpty,
+                          trailing: IconButton(
+                            tooltip: 'Delete conversation',
+                            onPressed: () =>
+                                _confirmDeleteConversation(conversation),
+                            icon: const Icon(Icons.delete_outline, size: 20),
+                          ),
+                          onTap: () => _openConversation(conversation),
+                        );
+                      },
+                    ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildSetup() {
     return SetupPanel(
       initialConfig: _lastConfig ?? _store?.lastRunConfig,
@@ -504,6 +789,10 @@ class _HomeScreenState extends State<HomeScreen> {
       onPreviewVoice: _previewVoice,
       onEnhanceInstructions: _enhanceInstructions,
       webSearchAvailable: _webSearchAvailable,
+      scenarios: _savedScenarios,
+      onSaveScenario: _saveScenario,
+      onDeleteScenario: _deleteScenario,
+      running: _engine.running,
     );
   }
 
@@ -559,57 +848,89 @@ class _HomeScreenState extends State<HomeScreen> {
         ValueListenableBuilder<bool>(
           valueListenable: _running,
           builder: (context, running, child) {
+            final scheme = Theme.of(context).colorScheme;
             return Padding(
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      key: const ValueKey('steer-field'),
-                      controller: _steerController,
-                      enabled: running,
-                      onSubmitted: (_) => _sendSteer(),
-                      decoration: const InputDecoration(
-                        hintText: 'Steer the conversation...',
-                        isDense: true,
-                        border: OutlineInputBorder(),
-                        contentPadding:
-                            EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                decoration: BoxDecoration(
+                  color: scheme.primary.withValues(alpha: 0.06),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: scheme.primary.withValues(alpha: 0.25),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        key: const ValueKey('steer-field'),
+                        controller: _steerController,
+                        enabled: running,
+                        onSubmitted: (_) => _sendSteer(),
+                        decoration: const InputDecoration(
+                          hintText: 'Steer the conversation...',
+                          isDense: true,
+                          border: InputBorder.none,
+                          contentPadding:
+                              EdgeInsets.symmetric(horizontal: 4, vertical: 10),
+                        ),
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  IconButton(
-                    key: const ValueKey('steer-send'),
-                    tooltip: 'Send steering message',
-                    onPressed: running ? _sendSteer : null,
-                    icon: const Icon(Icons.send),
-                  ),
-                ],
+                    IconButton(
+                      key: const ValueKey('steer-send'),
+                      tooltip: 'Send steering message',
+                      onPressed: running ? _sendSteer : null,
+                      icon: const Icon(Icons.send),
+                    ),
+                  ],
+                ),
               ),
             );
           },
         ),
         ValueListenableBuilder<bool>(
           valueListenable: _running,
-          builder: (context, running, child) => Padding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-            child: Row(
-              children: [
-                Expanded(
-                  child: running
-                      ? FilledButton.icon(
-                          onPressed: _engine.stop,
-                          icon: const Icon(Icons.stop),
-                          label: const Text('Stop'),
-                        )
-                      : OutlinedButton.icon(
-                          onPressed: () => setState(() => _showSetup = true),
-                          icon: const Icon(Icons.add),
-                          label: const Text('New run'),
-                        ),
-                ),
-              ],
+          builder: (context, running, child) => ValueListenableBuilder<bool>(
+            valueListenable: _paused,
+            builder: (context, paused, child) => Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+              child: Row(
+                children: [
+                  if (running) ...[
+                    IconButton.filledTonal(
+                      key: const ValueKey('pause-resume'),
+                      tooltip: paused ? 'Resume' : 'Pause',
+                      onPressed: paused ? _engine.resume : _engine.pause,
+                      icon: Icon(paused ? Icons.play_arrow : Icons.pause),
+                    ),
+                    const SizedBox(width: 12),
+                    IconButton.filledTonal(
+                      key: const ValueKey('stop-run'),
+                      tooltip: 'Stop',
+                      onPressed: _engine.stop,
+                      icon: const Icon(Icons.stop),
+                    ),
+                  ] else ...[
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () => setState(() => _showSetup = true),
+                        icon: const Icon(Icons.add),
+                        label: const Text('New run'),
+                      ),
+                    ),
+                    if (_activeConversation != null) ...[
+                      const SizedBox(width: 8),
+                      IconButton.filledTonal(
+                        key: const ValueKey('continue-run'),
+                        tooltip: 'Continue conversation',
+                        onPressed: _continueRun,
+                        icon: const Icon(Icons.play_arrow),
+                      ),
+                    ],
+                  ],
+                ],
+              ),
             ),
           ),
         ),

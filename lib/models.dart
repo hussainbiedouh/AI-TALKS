@@ -108,6 +108,83 @@ class RunConfig {
       );
 }
 
+/// A named setup the user can reload from the setup panel.
+class SavedScenario {
+  const SavedScenario({
+    required this.id,
+    required this.name,
+    required this.config,
+  });
+
+  final String id;
+  final String name;
+  final RunConfig config;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'config': config.toJson(),
+      };
+
+  factory SavedScenario.fromJson(Map<String, dynamic> json) => SavedScenario(
+        id: json['id'] as String? ?? '',
+        name: json['name'] as String? ?? '',
+        config: json['config'] is Map
+            ? RunConfig.fromJson(
+                Map<String, dynamic>.from(json['config'] as Map))
+            : RunConfig(),
+      );
+}
+
+/// A saved chat history entry, updated while a run progresses.
+class Conversation {
+  Conversation({
+    required this.id,
+    required this.title,
+    required this.createdAt,
+    required this.updatedAt,
+    required this.config,
+    required this.messages,
+  });
+
+  final String id;
+  String title;
+  final DateTime createdAt;
+  DateTime updatedAt;
+  RunConfig config;
+  List<ChatMessage> messages;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'title': title,
+        'createdAt': createdAt.toIso8601String(),
+        'updatedAt': updatedAt.toIso8601String(),
+        'config': config.toJson(),
+        'messages': [for (final message in messages) message.toJson()],
+      };
+
+  factory Conversation.fromJson(Map<String, dynamic> json) => Conversation(
+        id: json['id'] as String? ?? '',
+        title: json['title'] as String? ?? '',
+        createdAt:
+            DateTime.tryParse(json['createdAt'] as String? ?? '') ??
+                DateTime.now(),
+        updatedAt:
+            DateTime.tryParse(json['updatedAt'] as String? ?? '') ??
+                DateTime.now(),
+        config: json['config'] is Map
+            ? RunConfig.fromJson(
+                Map<String, dynamic>.from(json['config'] as Map))
+            : RunConfig(),
+        messages: [
+          if (json['messages'] is List)
+            for (final message in json['messages'] as List)
+              if (message is Map)
+                ChatMessage.fromJson(Map<String, dynamic>.from(message)),
+        ],
+      );
+}
+
 class ChatMessage {
   final String? agentName; // null = system/error line
   final String text;
@@ -124,6 +201,22 @@ class ChatMessage {
     this.isError = false,
     this.isSteer = false,
   }) : at = at ?? DateTime.now();
+
+  Map<String, dynamic> toJson() => {
+        if (agentName != null) 'agentName': agentName,
+        'text': text,
+        'at': at.toIso8601String(),
+        'isError': isError,
+        'isSteer': isSteer,
+      };
+
+  factory ChatMessage.fromJson(Map<String, dynamic> json) => ChatMessage(
+        agentName: json['agentName'] as String?,
+        text: json['text'] as String? ?? '',
+        at: DateTime.tryParse(json['at'] as String? ?? ''),
+        isError: json['isError'] as bool? ?? false,
+        isSteer: json['isSteer'] as bool? ?? false,
+      );
 }
 
 /// Endpoints may list variants as separate ids like "foo#high".

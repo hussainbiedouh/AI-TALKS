@@ -24,6 +24,13 @@ class TurnPicker {
     _lastRandom = null;
   }
 
+  /// Points the picker after [index], the last speaker of a restored run:
+  /// sequential continues round-robin, random never repeats it.
+  void seedAfter(int index) {
+    _nextSequential = index + 1;
+    _lastRandom = index;
+  }
+
   int next(int agentCount, TurnOrder order) {
     if (agentCount <= 0) return 0;
     if (order == TurnOrder.random) {
@@ -122,7 +129,7 @@ List<Map<String, String>> buildChatPayload({
   return messages;
 }
 
-enum EngineStatus { idle, waiting, calling, retrying }
+enum EngineStatus { idle, waiting, calling, retrying, paused }
 
 class SimulationEngine extends ChangeNotifier {
   SimulationEngine({
@@ -177,6 +184,10 @@ class SimulationEngine extends ChangeNotifier {
   Timer? _timer;
   int _generation = 0;
   bool _disposed = false;
+  bool _paused = false;
+  bool _pausedWhileCalling = false;
+  int _frozenSeconds = 0;
+  bool _frozenRetry = false;
 
   EngineStatus get status => _status;
   RunConfig? get config => _config;
@@ -186,6 +197,7 @@ class SimulationEngine extends ChangeNotifier {
   int get retryAttempt => _retryAttempt;
   String? get statusDetail => _statusDetail;
   bool get running => _running;
+  bool get paused => _paused;
 
   /// Agent of the current call or of the next scheduled call.
   String? get activeAgentName {
@@ -216,6 +228,10 @@ class SimulationEngine extends ChangeNotifier {
     _statusDetail = null;
     _running = true;
     _client = client;
+    _paused = false;
+    _pausedWhileCalling = false;
+    _frozenSeconds = 0;
+    _frozenRetry = false;
     _pickNextAgent();
     unawaited(_callActiveAgent());
   }
@@ -253,6 +269,10 @@ class SimulationEngine extends ChangeNotifier {
     _cancelTimer();
     _client?.close();
     _client = null;
+    _paused = false;
+    _pausedWhileCalling = false;
+    _frozenSeconds = 0;
+    _frozenRetry = false;
     _status = EngineStatus.idle;
     _statusDetail = null;
     _secondsUntilNextCall = 0;
@@ -260,6 +280,112 @@ class SimulationEngine extends ChangeNotifier {
     _retryAttempt = 0;
     _activeAgentIndex = null;
     _notify();
+  }
+
+  /// Freezes the run. A countdown keeps its remaining seconds; an in-flight
+  /// call finishes and its result still enters the transcript, but nothing
+  /// new is scheduled until [resume].
+  void pause() {
+    if (!_running || _paused) return;
+    _paused = true;
+    _pausedWhileCalling = _status == EngineStatus.calling;
+    if (_status == EngineStatus.waiting) {
+      _frozenSeconds = _secondsUntilNextCall;
+      _frozenRetry = false;
+      _cancelTimer();
+    } else if (_status == EngineStatus.retrying) {
+      _frozenSeconds = _retrySecondsRemaining;
+      _frozenRetry = true;
+      _cancelTimer();
+    }
+    _status = EngineStatus.paused;
+    _notify();
+  }
+
+  /// Continues a paused run from where it froze.
+  void resume() {
+    if (!_paused) return;
+    _paused = false;
+    if (_pausedWhileCalling) {
+      // The request is still in flight: let its result schedule as usual.
+      _pausedWhileCalling = false;
+      _status = EngineStatus.calling;
+      _notify();
+      return;
+    }
+    if (_frozenRetry) {
+      if (_frozenSeconds <= 0) {
+        unawaited(_callActiveAgent());
+      } else {
+        _status = EngineStatus.retrying;
+        _retrySecondsRemaining = _frozenSeconds;
+        _startTimer();
+      }
+    } else if (_frozenSeconds > 0) {
+      _status = EngineStatus.waiting;
+      _secondsUntilNextCall = _frozenSeconds;
+      _startTimer();
+    } else {
+      unawaited(_callActiveAgent());
+    }
+    _notify();
+  }
+
+  /// Puts a saved transcript back in idle state, ready for [continueRun].
+  void restore({
+    required RunConfig config,
+    required List<ChatMessage> messages,
+  }) {
+    _generation++;
+    _cancelTimer();
+    _client?.close();
+    _client = null;
+    _running = false;
+    _paused = false;
+    _pausedWhileCalling = false;
+    _frozenSeconds = 0;
+    _frozenRetry = false;
+    _config = RunConfig.fromJson(config.toJson());
+    _messages
+      ..clear()
+      ..addAll(messages);
+    _picker.reset();
+    // Sequential continues after the last speaker; random never repeats it.
+    for (final message in _messages.reversed) {
+      if (message.isSteer || message.agentName == null) continue;
+      final index = _config!.agents
+          .indexWhere((agent) => agent.name == message.agentName);
+      if (index >= 0) _picker.seedAfter(index);
+      break;
+    }
+    _backoff = RetryBackoff();
+    _retryAttempt = 0;
+    _retrySecondsRemaining = 0;
+    _secondsUntilNextCall = 0;
+    _statusDetail = null;
+    _status = EngineStatus.idle;
+    _activeAgentIndex = null;
+    _notify();
+  }
+
+  /// Reschedules the next call after [restore].
+  void continueRun() {
+    final config = _config;
+    if (_running || config == null) return;
+    _validate(config);
+    final client = _clientFactory();
+    _running = true;
+    _client = client;
+    _paused = false;
+    _pausedWhileCalling = false;
+    _frozenSeconds = 0;
+    _frozenRetry = false;
+    _backoff = RetryBackoff();
+    _retryAttempt = 0;
+    _retrySecondsRemaining = 0;
+    _statusDetail = null;
+    _pickNextAgent();
+    unawaited(_callActiveAgent());
   }
 
   @override
@@ -411,6 +537,16 @@ class SimulationEngine extends ChangeNotifier {
     );
     _pickNextAgent();
 
+    if (_paused) {
+      // The in-flight result is kept, but the next turn stays pending.
+      _pausedWhileCalling = false;
+      _frozenSeconds = _config?.waitBetweenCallsSeconds ?? 0;
+      _frozenRetry = false;
+      _status = EngineStatus.paused;
+      _notify();
+      return;
+    }
+
     final wait = _config?.waitBetweenCallsSeconds ?? 0;
     if (wait > 0) {
       _status = EngineStatus.waiting;
@@ -436,6 +572,14 @@ class SimulationEngine extends ChangeNotifier {
     _status = EngineStatus.retrying;
     _statusDetail =
         failure.isRateLimited ? '429 Too Many Requests' : failure.message;
+    if (_paused) {
+      _pausedWhileCalling = false;
+      _frozenSeconds = delay;
+      _frozenRetry = true;
+      _status = EngineStatus.paused;
+      _notify();
+      return;
+    }
     _startTimer();
     _notify();
   }
@@ -443,6 +587,10 @@ class SimulationEngine extends ChangeNotifier {
   void _finishWithError(String message) {
     _messages.add(ChatMessage(text: message, isError: true));
     _running = false;
+    _paused = false;
+    _pausedWhileCalling = false;
+    _frozenSeconds = 0;
+    _frozenRetry = false;
     _cancelTimer();
     _client?.close();
     _client = null;

@@ -1,4 +1,5 @@
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
@@ -98,6 +99,25 @@ void main() {
         seen.add(index);
       }
       expect(seen, {0, 1, 2});
+    });
+
+    test('seedAfter continues round-robin for sequential order', () {
+      final picker = TurnPicker();
+      picker.seedAfter(1);
+      expect(picker.next(3, TurnOrder.sequential), 2);
+      expect(picker.next(3, TurnOrder.sequential), 0);
+    });
+
+    test('seedAfter never repeats the seeded agent in random order', () {
+      final picker = TurnPicker(random: Random(3));
+      picker.seedAfter(0); // Alice spoke last
+      var previous = 0;
+      for (var i = 0; i < 20; i++) {
+        final index = picker.next(2, TurnOrder.random);
+        expect(index, inInclusiveRange(0, 1));
+        expect(index, isNot(previous));
+        previous = index;
+      }
     });
 
     test('random with a single agent keeps picking it', () {
@@ -681,6 +701,184 @@ void main() {
       expect(requests, hasLength(2));
       expect(requests.first.containsKey('tools'), isTrue);
       expect(requests.last.containsKey('tools'), isFalse);
+      engine.stop();
+    });
+
+    test('pause freezes the countdown and no call happens while paused',
+        () async {
+      var requests = 0;
+      final engine = SimulationEngine(
+        clientFactory: () => ApiClient(
+          endpoint: 'https://x/v1',
+          apiKey: 'k',
+          httpClient: MockClient((_) async {
+            requests++;
+            return http.Response(
+              jsonEncode({
+                'choices': [
+                  {
+                    'message': {'content': 'reply'},
+                  },
+                ],
+              }),
+              200,
+            );
+          }),
+        ),
+        tts: TtsService(tts: FakeTts()),
+      );
+      addTearDown(engine.dispose);
+
+      engine.start(RunConfig(
+        agents: [AgentConfig(name: 'Alice', model: 'm1')],
+        waitBetweenCallsSeconds: 1,
+      ));
+      await waitUntil(() => engine.status == EngineStatus.waiting);
+      engine.pause();
+      expect(engine.status, EngineStatus.paused);
+      expect(engine.paused, isTrue);
+      final frozen = engine.secondsUntilNextCall;
+
+      await Future<void>.delayed(const Duration(milliseconds: 1500));
+      expect(requests, 1);
+      expect(engine.status, EngineStatus.paused);
+      expect(engine.secondsUntilNextCall, frozen);
+
+      engine.resume();
+      expect(engine.status, EngineStatus.waiting);
+      await waitUntil(() => requests >= 2);
+      engine.stop();
+    });
+
+    test('a paused in-flight result still enters the transcript', () async {
+      final gate = Completer<void>();
+      final engine = SimulationEngine(
+        clientFactory: () => ApiClient(
+          endpoint: 'https://x/v1',
+          apiKey: 'k',
+          httpClient: MockClient((_) async {
+            await gate.future;
+            return http.Response(
+              jsonEncode({
+                'choices': [
+                  {
+                    'message': {'content': 'late reply'},
+                  },
+                ],
+              }),
+              200,
+            );
+          }),
+        ),
+        tts: TtsService(tts: FakeTts()),
+      );
+      addTearDown(engine.dispose);
+
+      engine.start(RunConfig(
+        agents: [AgentConfig(name: 'Alice', model: 'm1')],
+        waitBetweenCallsSeconds: 60,
+      ));
+      expect(engine.status, EngineStatus.calling);
+      engine.pause();
+      expect(engine.status, EngineStatus.paused);
+
+      gate.complete();
+      await waitUntil(() => engine.messages.isNotEmpty);
+      expect(engine.messages.single.text, 'late reply');
+      expect(engine.status, EngineStatus.paused);
+      expect(engine.running, isTrue);
+
+      engine.resume();
+      expect(engine.status, EngineStatus.waiting);
+      engine.stop();
+    });
+
+    test('a non-retryable failure while paused ends the run', () async {
+      final gate = Completer<void>();
+      final engine = SimulationEngine(
+        clientFactory: () => ApiClient(
+          endpoint: 'https://x/v1',
+          apiKey: 'k',
+          httpClient: MockClient((_) async {
+            await gate.future;
+            return http.Response('boom', 500);
+          }),
+        ),
+        tts: TtsService(tts: FakeTts()),
+      );
+      addTearDown(engine.dispose);
+
+      engine.start(RunConfig(
+        agents: [AgentConfig(name: 'Alice', model: 'm1')],
+      ));
+      engine.pause();
+      gate.complete();
+      await waitUntil(() => !engine.running);
+
+      expect(engine.paused, isFalse);
+      expect(engine.status, EngineStatus.idle);
+      expect(engine.messages.single.isError, isTrue);
+    });
+
+    test('continueRun fails cleanly without a valid endpoint', () {
+      final engine = SimulationEngine(
+        clientFactory: () => throw ArgumentError('Must be an http(s) URL'),
+        tts: TtsService(tts: FakeTts()),
+      );
+      addTearDown(engine.dispose);
+      engine.restore(
+        config: RunConfig(agents: [AgentConfig(name: 'Alice', model: 'm1')]),
+        messages: const [],
+      );
+      expect(() => engine.continueRun(), throwsArgumentError);
+      expect(engine.running, isFalse);
+    });
+
+    test('restore keeps the transcript and continueRun resumes after it',
+        () async {
+      var requests = 0;
+      final engine = SimulationEngine(
+        clientFactory: () => ApiClient(
+          endpoint: 'https://x/v1',
+          apiKey: 'k',
+          httpClient: MockClient((_) async {
+            requests++;
+            return http.Response(
+              jsonEncode({
+                'choices': [
+                  {
+                    'message': {'content': 'next reply'},
+                  },
+                ],
+              }),
+              200,
+            );
+          }),
+        ),
+        tts: TtsService(tts: FakeTts()),
+      );
+      addTearDown(engine.dispose);
+
+      engine.restore(
+        config: RunConfig(
+          agents: [
+            AgentConfig(name: 'Alice', model: 'm1'),
+            AgentConfig(name: 'Bob', model: 'm1'),
+          ],
+          waitBetweenCallsSeconds: 60,
+        ),
+        messages: [ChatMessage(agentName: 'Alice', text: 'old')],
+      );
+      expect(engine.status, EngineStatus.idle);
+      expect(engine.running, isFalse);
+      expect(engine.messages.single.text, 'old');
+
+      engine.continueRun();
+      expect(engine.running, isTrue);
+      expect(engine.activeAgentName, 'Bob'); // sequential continues after Alice
+      await waitUntil(() => engine.messages.length >= 2);
+      expect(engine.messages.last.text, 'next reply');
+      expect(requests, 1);
       engine.stop();
     });
 
