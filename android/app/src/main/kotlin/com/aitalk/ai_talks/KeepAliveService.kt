@@ -1,5 +1,6 @@
 package com.aitalk.ai_talks
 
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -22,14 +23,11 @@ class KeepAliveService : Service() {
     override fun onCreate() {
         super.onCreate()
         createChannel()
-        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("AI TALKS")
-            .setContentText("Simulation running")
-            .setSmallIcon(android.R.drawable.ic_media_play)
-            .setOngoing(true)
-            .setAutoCancel(false)
-        contentIntent()?.let { builder.setContentIntent(it) }
-        startForeground(NOTIFICATION_ID, builder.build())
+        running = true
+        startForeground(
+            NOTIFICATION_ID,
+            buildNotification(this, "Simulation running", true),
+        )
 
         val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
         wakeLock = powerManager
@@ -54,27 +52,12 @@ class KeepAliveService : Service() {
     }
 
     override fun onDestroy() {
+        running = false
         wakeLock?.let { if (it.isHeld) it.release() }
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
-
-    /** Tapping the notification brings the app back to the front. */
-    private fun contentIntent(): PendingIntent? {
-        val launch = packageManager.getLaunchIntentForPackage(packageName)
-            ?: Intent(this, MainActivity::class.java).apply {
-                action = Intent.ACTION_MAIN
-                addCategory(Intent.CATEGORY_LAUNCHER)
-            }
-        launch.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        return PendingIntent.getActivity(
-            this,
-            0,
-            launch,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-    }
 
     private fun createChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -88,6 +71,12 @@ class KeepAliveService : Service() {
     companion object {
         private const val CHANNEL_ID = "ai_talks_simulation"
         private const val NOTIFICATION_ID = 42
+        const val ACTION_TOGGLE_PLAY_PAUSE = "com.aitalk.ai_talks.TOGGLE_PLAY_PAUSE"
+
+        /** True while the service is alive in this process. */
+        @Volatile
+        var running = false
+            private set
 
         fun start(context: Context) {
             ContextCompat.startForegroundService(
@@ -98,6 +87,62 @@ class KeepAliveService : Service() {
 
         fun stop(context: Context) {
             context.stopService(Intent(context, KeepAliveService::class.java))
+        }
+
+        /** Refreshes the ongoing notification; ignored once the service is gone. */
+        fun update(context: Context, text: String, isPlaying: Boolean) {
+            if (!running) return
+            val manager =
+                context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            manager.notify(NOTIFICATION_ID, buildNotification(context, text, isPlaying))
+        }
+
+        private fun buildNotification(
+            context: Context,
+            text: String,
+            isPlaying: Boolean,
+        ): Notification {
+            val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+                .setContentTitle("AI TALKS")
+                .setContentText(text)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                .setSmallIcon(android.R.drawable.ic_media_play)
+                .setOngoing(true)
+                .setAutoCancel(false)
+                .setOnlyAlertOnce(true)
+            contentIntent(context)?.let { builder.setContentIntent(it) }
+            val toggle = PendingIntent.getBroadcast(
+                context,
+                1,
+                Intent(ACTION_TOGGLE_PLAY_PAUSE).setPackage(context.packageName),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            builder.addAction(
+                if (isPlaying) android.R.drawable.ic_media_pause
+                else android.R.drawable.ic_media_play,
+                if (isPlaying) "Pause" else "Play",
+                toggle,
+            )
+            return builder.build()
+        }
+
+        /** Tapping the notification brings the app back to the front. */
+        private fun contentIntent(context: Context): PendingIntent? {
+            val launch = context.packageManager
+                .getLaunchIntentForPackage(context.packageName)
+                ?: Intent(context, MainActivity::class.java).apply {
+                    action = Intent.ACTION_MAIN
+                    addCategory(Intent.CATEGORY_LAUNCHER)
+                }
+            launch.addFlags(
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP,
+            )
+            return PendingIntent.getActivity(
+                context,
+                0,
+                launch,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
         }
     }
 }

@@ -229,6 +229,27 @@ void main() {
     expect(tts.spoken, isEmpty);
   });
 
+  test('currentLabel follows the queue and clears when idle', () async {
+    await service.init();
+    await service.setEnabled(true);
+    service.enqueue('a', displayLabel: 'Alice: a');
+    expect(service.currentLabel.value, 'Alice: a');
+    service.enqueue('b', displayLabel: 'Bob: b');
+    tts.finishUtterance();
+    expect(service.currentLabel.value, 'Bob: b');
+    tts.finishUtterance();
+    expect(service.currentLabel.value, isNull);
+  });
+
+  test('disabling read-aloud clears the current label', () async {
+    await service.init();
+    await service.setEnabled(true);
+    service.enqueue('a', displayLabel: 'Alice: a');
+    expect(service.currentLabel.value, 'Alice: a');
+    await service.setEnabled(false);
+    expect(service.currentLabel.value, isNull);
+  });
+
   test('error advances to the next item', () async {
     await service.init();
     await service.setEnabled(true);

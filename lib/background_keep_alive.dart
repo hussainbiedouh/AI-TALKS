@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
@@ -6,40 +8,80 @@ abstract class BackgroundKeepAlive {
   Future<void> start();
 
   Future<void> stop();
+
+  /// Refreshes the ongoing notification text and its Pause/Play action.
+  Future<void> update({required String text, required bool isPlaying});
+
+  /// Invoked when the notification's Pause/Play action is tapped.
+  void Function()? onTogglePlayPause;
 }
 
 /// Desktop needs nothing (Windows keeps timers running while minimized) and
 /// web tabs are throttled by the browser, which is out of scope.
 class NoopBackgroundKeepAlive implements BackgroundKeepAlive {
-  const NoopBackgroundKeepAlive();
+  @override
+  void Function()? onTogglePlayPause;
 
   @override
   Future<void> start() async {}
 
   @override
   Future<void> stop() async {}
+
+  @override
+  Future<void> update({required String text, required bool isPlaying}) async {}
 }
 
 /// Runs an Android dataSync foreground service so timers and HTTP keep going
 /// while the app is in the background.
 class AndroidBackgroundKeepAlive implements BackgroundKeepAlive {
+  AndroidBackgroundKeepAlive() {
+    _channel.setMethodCallHandler(_handleCall);
+  }
+
   static const MethodChannel _channel = MethodChannel('ai_talks/keep_alive');
 
-  // A stop issued while start awaits the permission round-trip must win.
+  @override
+  void Function()? onTogglePlayPause;
+
+  // Serializes start/stop/update: a stop issued while start awaits the
+  // permission round-trip must win, and updates must not overtake start.
+  Future<void> _pending = Future<void>.value();
   int _generation = 0;
 
-  @override
-  Future<void> start() async {
-    final generation = ++_generation;
-    await _requestNotificationPermission();
-    if (generation != _generation) return;
-    await _channel.invokeMethod<void>('start');
+  Future<void> _chain(Future<void> Function() action) {
+    final next = _pending.then((_) => action());
+    // The chain itself must survive a failure, the caller still sees it.
+    _pending = next.catchError((Object _) {});
+    return next;
   }
 
   @override
-  Future<void> stop() async {
+  Future<void> start() {
+    final generation = ++_generation;
+    return _chain(() async {
+      if (generation != _generation) return;
+      await _requestNotificationPermission();
+      if (generation != _generation) return;
+      await _channel.invokeMethod<void>('start');
+    });
+  }
+
+  @override
+  Future<void> stop() {
     _generation++;
-    await _channel.invokeMethod<void>('stop');
+    return _chain(() => _channel.invokeMethod<void>('stop'));
+  }
+
+  @override
+  Future<void> update({required String text, required bool isPlaying}) =>
+      _chain(() => _channel.invokeMethod<void>('update', {
+            'text': text,
+            'isPlaying': isPlaying,
+          }));
+
+  Future<void> _handleCall(MethodCall call) async {
+    if (call.method == 'onTogglePlayPause') onTogglePlayPause?.call();
   }
 
   Future<void> _requestNotificationPermission() async {
@@ -53,7 +95,7 @@ class AndroidBackgroundKeepAlive implements BackgroundKeepAlive {
 
 BackgroundKeepAlive createBackgroundKeepAlive() {
   if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
-    return const NoopBackgroundKeepAlive();
+    return NoopBackgroundKeepAlive();
   }
   return AndroidBackgroundKeepAlive();
 }

@@ -1,6 +1,7 @@
 import 'dart:collection';
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart'
+    show ValueListenable, ValueNotifier, kIsWeb;
 import 'package:flutter_tts/flutter_tts.dart';
 
 /// A platform TTS voice, as listed by [TtsService.getVoices].
@@ -33,6 +34,7 @@ class _SpeechItem {
     this.voiceName,
     this.voiceLocale,
     this.speed,
+    this.displayLabel,
     this.isPreview = false,
   });
 
@@ -40,6 +42,9 @@ class _SpeechItem {
   final String? voiceName;
   final String? voiceLocale;
   final double? speed;
+
+  /// Short UI label for what is being read, e.g. 'Alice: hello'.
+  final String? displayLabel;
   // Previews may speak while read-aloud is off: they are explicit user actions.
   final bool isPreview;
 }
@@ -62,6 +67,12 @@ class TtsService {
   int _generation = 0;
 
   bool get enabled => _enabled;
+
+  final ValueNotifier<String?> _currentLabel = ValueNotifier<String?>(null);
+
+  /// Label of the item currently being read; null when idle. Read-only: only
+  /// the queue may change it.
+  ValueListenable<String?> get currentLabel => _currentLabel;
 
   Future<void> init() async {
     if (_initialized) return;
@@ -134,6 +145,7 @@ class TtsService {
       _generation++;
       _queue.clear();
       _speaking = false;
+      _currentLabel.value = null;
       await _tts.stop();
     } else {
       _speakNext();
@@ -145,6 +157,7 @@ class TtsService {
     String? voiceName,
     String? voiceLocale,
     double? speed,
+    String? displayLabel,
   }) {
     if (_disposed || !_enabled || text.trim().isEmpty) return;
     _queue.add(_SpeechItem(
@@ -152,6 +165,7 @@ class TtsService {
       voiceName: voiceName,
       voiceLocale: voiceLocale,
       speed: speed,
+      displayLabel: displayLabel,
     ));
     _speakNext();
   }
@@ -177,14 +191,21 @@ class TtsService {
   }
 
   void dispose() {
+    if (_disposed) return;
     _disposed = true;
     _generation++;
     _queue.clear();
+    _currentLabel.dispose();
     _tts.stop().catchError((Object _) => 0);
   }
 
   void _speakNext() {
-    if (!_initialized || _speaking || _queue.isEmpty || _disposed) return;
+    if (!_initialized || _speaking || _queue.isEmpty || _disposed) {
+      if (!_speaking && _queue.isEmpty && !_disposed) {
+        _currentLabel.value = null;
+      }
+      return;
+    }
     final item = _queue.first;
     if (!_enabled && !item.isPreview) return;
     _queue.removeFirst();
@@ -194,6 +215,7 @@ class TtsService {
 
   Future<void> _speak(_SpeechItem item) async {
     final generation = _generation;
+    _currentLabel.value = item.displayLabel;
     try {
       final voiceName = item.voiceName;
       if (voiceName != null) {

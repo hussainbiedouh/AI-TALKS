@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:ai_talks/api_client.dart';
 import 'package:ai_talks/background_keep_alive.dart';
 import 'package:ai_talks/conversation_store.dart';
 import 'package:ai_talks/google_search.dart';
@@ -18,6 +20,8 @@ import 'package:ai_talks/widgets/status_bar.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_tts/flutter_tts.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 // ignore: depend_on_referenced_packages
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
 // ignore: depend_on_referenced_packages
@@ -34,6 +38,19 @@ class FakeTts extends FlutterTts {
   Future<dynamic> awaitSpeakCompletion(bool awaitCompletion) async => 1;
 
   @override
+  Future<dynamic> get getDefaultVoice async =>
+      <String, dynamic>{'name': 'Fake', 'locale': 'en-US'};
+
+  @override
+  Future<dynamic> get getVoices async => <dynamic>[];
+
+  @override
+  Future<dynamic> setSpeechRate(double rate) async => 1;
+
+  @override
+  Future<dynamic> setVoice(Map<String, String> voice) async => 1;
+
+  @override
   void setCompletionHandler(VoidCallback callback) {}
 
   @override
@@ -46,12 +63,21 @@ class FakeTts extends FlutterTts {
 class FakeKeepAlive implements BackgroundKeepAlive {
   int starts = 0;
   int stops = 0;
+  final List<({String text, bool isPlaying})> updates = [];
+
+  @override
+  void Function()? onTogglePlayPause;
 
   @override
   Future<void> start() async => starts++;
 
   @override
   Future<void> stop() async => stops++;
+
+  @override
+  Future<void> update({required String text, required bool isPlaying}) async {
+    updates.add((text: text, isPlaying: isPlaying));
+  }
 }
 
 Widget _wrap(Widget child) => MaterialApp(home: Scaffold(body: child));
@@ -461,6 +487,287 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('scenario-delete')));
       await tester.pump();
       expect(deletedId, 's1');
+    });
+
+    testWidgets('loading a scenario restores every agent field',
+        (tester) async {
+      _enlargeSurface(tester);
+      final scenario = SavedScenario(
+        id: 's1',
+        name: 'Full',
+        config: RunConfig(
+          agents: [
+            AgentConfig(
+              name: 'Alice',
+              model: 'm1',
+              variant: 'high',
+              voiceName: 'Voice A',
+              voiceLocale: 'en-US',
+              voiceSpeed: 1.5,
+            ),
+            AgentConfig(
+              name: 'Bob',
+              model: 'm2',
+              variant: 'low',
+              voiceName: 'Voice B',
+              voiceLocale: 'en-GB',
+              voiceSpeed: 0.75,
+            ),
+          ],
+          turnOrder: TurnOrder.random,
+          waitBetweenCallsSeconds: 9,
+          webSearchEnabled: true,
+        ),
+      );
+      await tester.pumpWidget(_wrap(SetupPanel(
+        modelIds: const ['m1#high', 'm2#low'],
+        voices: const [
+          TtsVoice(name: 'Voice A', locale: 'en-US'),
+          TtsVoice(name: 'Voice B', locale: 'en-GB'),
+        ],
+        hasEndpoint: true,
+        onOpenSettings: () {},
+        onStart: (_) {},
+        scenarios: [scenario],
+        webSearchAvailable: true,
+      )));
+
+      await tester.tap(find.byKey(const ValueKey('scenario-dropdown')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Full').last);
+      await tester.pumpAndSettle();
+
+      for (var i = 0; i < 2; i++) {
+        expect(find.byKey(ValueKey('agent-name-$i')), findsOneWidget);
+      }
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const ValueKey('agent-name-0')))
+            .controller!
+            .text,
+        'Alice',
+      );
+      expect(
+        tester
+            .widget<DropdownButton<String>>(
+                find.byKey(const ValueKey('agent-model-0')))
+            .value,
+        'm1',
+      );
+      expect(
+        tester
+            .widget<DropdownButton<String>>(
+                find.byKey(const ValueKey('agent-variant-0')))
+            .value,
+        'high',
+      );
+      expect(
+        tester
+            .widget<DropdownButton<TtsVoice?>>(
+                find.byKey(const ValueKey('agent-voice-0')))
+            .value,
+        const TtsVoice(name: 'Voice A', locale: 'en-US'),
+      );
+      expect(
+        tester
+            .widget<DropdownButton<double>>(
+                find.byKey(const ValueKey('agent-speed-0')))
+            .value,
+        1.5,
+      );
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const ValueKey('agent-name-1')))
+            .controller!
+            .text,
+        'Bob',
+      );
+      expect(
+        tester
+            .widget<DropdownButton<String>>(
+                find.byKey(const ValueKey('agent-model-1')))
+            .value,
+        'm2',
+      );
+      expect(
+        tester
+            .widget<DropdownButton<String>>(
+                find.byKey(const ValueKey('agent-variant-1')))
+            .value,
+        'low',
+      );
+      expect(
+        tester
+            .widget<DropdownButton<TtsVoice?>>(
+                find.byKey(const ValueKey('agent-voice-1')))
+            .value,
+        const TtsVoice(name: 'Voice B', locale: 'en-GB'),
+      );
+      expect(
+        tester
+            .widget<DropdownButton<double>>(
+                find.byKey(const ValueKey('agent-speed-1')))
+            .value,
+        0.75,
+      );
+      expect(
+        tester
+            .widget<SegmentedButton<TurnOrder>>(
+                find.byType(SegmentedButton<TurnOrder>))
+            .selected,
+        {TurnOrder.random},
+      );
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const ValueKey('wait-field')))
+            .controller!
+            .text,
+        '9',
+      );
+      expect(
+        tester
+            .widget<SwitchListTile>(
+                find.byKey(const ValueKey('web-search-toggle')))
+            .value,
+        isTrue,
+      );
+    });
+
+    testWidgets('loading a scenario without models keeps the saved agent',
+        (tester) async {
+      _enlargeSurface(tester);
+      RunConfig? saved;
+      final scenario = SavedScenario(
+        id: 's1',
+        name: 'Offline',
+        config: RunConfig(
+          agents: [
+            AgentConfig(name: 'Alice', model: 'm1', variant: 'high'),
+          ],
+        ),
+      );
+      await tester.pumpWidget(_wrap(SetupPanel(
+        modelIds: const [],
+        hasEndpoint: true,
+        onOpenSettings: () {},
+        onStart: (_) {},
+        scenarios: [scenario],
+        onSaveScenario: (_, config) => saved = config,
+      )));
+      await tester.tap(find.byKey(const ValueKey('scenario-dropdown')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Offline').last);
+      await tester.pumpAndSettle();
+
+      // No catalog yet: saving again must not silently wipe the model.
+      await tester.tap(find.byKey(const ValueKey('scenario-save')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Save').last);
+      await tester.pumpAndSettle();
+      expect(saved!.agents.single.model, 'm1');
+      expect(saved!.agents.single.variant, 'high');
+      expect(saved!.agents.single.name, 'Alice');
+    });
+
+    testWidgets('a loaded scenario reappears when the catalog arrives',
+        (tester) async {
+      _enlargeSurface(tester);
+      final scenario = SavedScenario(
+        id: 's1',
+        name: 'Offline',
+        config: RunConfig(
+          agents: [AgentConfig(name: 'Alice', model: 'm1', variant: 'high')],
+        ),
+      );
+      Widget build(List<String> ids) => _wrap(SetupPanel(
+            modelIds: ids,
+            hasEndpoint: true,
+            onOpenSettings: () {},
+            onStart: (_) {},
+            scenarios: [scenario],
+          ));
+
+      await tester.pumpWidget(build(const []));
+      await tester.tap(find.byKey(const ValueKey('scenario-dropdown')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Offline').last);
+      await tester.pumpAndSettle();
+
+      // Catalog arrives later: the row re-clamps onto the saved model.
+      await tester.pumpWidget(build(const ['m1#high']));
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<DropdownButton<String>>(
+                find.byKey(const ValueKey('agent-model-0')))
+            .value,
+        'm1',
+      );
+      expect(
+        tester
+            .widget<DropdownButton<String>>(
+                find.byKey(const ValueKey('agent-variant-0')))
+            .value,
+        'high',
+      );
+    });
+
+    testWidgets('saving captures every agent field', (tester) async {
+      _enlargeSurface(tester);
+      RunConfig? saved;
+      await tester.pumpWidget(_wrap(SetupPanel(
+        initialConfig: RunConfig(
+          agents: [
+            AgentConfig(
+              name: ' Alice ',
+              model: 'm1',
+              variant: 'high',
+              voiceName: 'Voice A',
+              voiceLocale: 'en-US',
+              voiceSpeed: 1.5,
+            ),
+            AgentConfig(
+              name: 'Bob',
+              model: 'm2',
+              variant: 'low',
+              voiceName: 'Voice B',
+              voiceLocale: 'en-GB',
+              voiceSpeed: 0.75,
+            ),
+          ],
+        ),
+        modelIds: const ['m1#high', 'm2#low'],
+        voices: const [
+          TtsVoice(name: 'Voice A', locale: 'en-US'),
+          TtsVoice(name: 'Voice B', locale: 'en-GB'),
+        ],
+        hasEndpoint: true,
+        onOpenSettings: () {},
+        onStart: (_) {},
+        onSaveScenario: (_, config) => saved = config,
+      )));
+      await tester.tap(find.byKey(const ValueKey('scenario-save')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+          find.byKey(const ValueKey('scenario-name')), 'Snapshot');
+      await tester.tap(find.text('Save').last);
+      await tester.pumpAndSettle();
+
+      expect(saved!.agents, hasLength(2));
+      final first = saved!.agents[0];
+      expect(first.name, 'Alice'); // trimmed
+      expect(first.model, 'm1');
+      expect(first.variant, 'high');
+      expect(first.voiceName, 'Voice A');
+      expect(first.voiceLocale, 'en-US');
+      expect(first.voiceSpeed, 1.5);
+      final second = saved!.agents[1];
+      expect(second.name, 'Bob');
+      expect(second.model, 'm2');
+      expect(second.variant, 'low');
+      expect(second.voiceName, 'Voice B');
+      expect(second.voiceLocale, 'en-GB');
+      expect(second.voiceSpeed, 0.75);
     });
 
     testWidgets('web search toggle is disabled without a Google key',
@@ -1363,6 +1670,85 @@ void main() {
       expect(saved, hasLength(1));
       expect(saved.single.title, contains('Agent 1'));
       expect(saved.single.messages, hasLength(1)); // the error line
+    });
+
+    testWidgets('notification follows transcript, TTS, pause and toggle',
+        (tester) async {
+      _enlargeSurface(tester);
+      _useInMemoryPrefs();
+      final store = await SettingsStore.load();
+      await store.setEndpoint('https://x/v1');
+      await store.setApiKey('key');
+      await store.setModels(['m1']);
+      final tts = TtsService(tts: FakeTts());
+      final keepAlive = FakeKeepAlive();
+
+      await tester.pumpWidget(MaterialApp(
+        home: HomeScreen(
+          store: store,
+          tts: tts,
+          keepAlive: keepAlive,
+          apiClientFactory: () => ApiClient(
+            endpoint: 'https://x/v1',
+            apiKey: 'k',
+            httpClient: MockClient((_) async => http.Response(
+                  jsonEncode({
+                    'choices': [
+                      {
+                        'message': {'content': 'hello'},
+                      },
+                    ],
+                  }),
+                  200,
+                )),
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+
+      // Read-aloud on before the reply, so the TTS label is the real one.
+      await tester.tap(find.byTooltip('Read messages aloud'));
+      await tester.pump();
+
+      await tester.tap(find.text('Start simulation'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 10));
+
+      // The service starts with the initial text.
+      expect(keepAlive.starts, 1);
+      expect(keepAlive.updates.first.text, 'Simulation running');
+      expect(keepAlive.updates.first.isPlaying, isTrue);
+
+      // The reply is spoken, and its TTS label is what the notification shows.
+      expect(tts.currentLabel.value, 'Agent 1: hello');
+      expect(keepAlive.updates.last.text, 'Agent 1: hello');
+
+      // Pause shows 'Paused' and flips the action; resume restores it.
+      await tester.tap(find.byKey(const ValueKey('pause-resume')));
+      await tester.pump();
+      expect(keepAlive.updates.last.isPlaying, isFalse);
+      expect(keepAlive.updates.last.text, 'Paused - Agent 1: hello');
+      await tester.tap(find.byKey(const ValueKey('pause-resume')));
+      await tester.pump();
+      expect(keepAlive.updates.last.isPlaying, isTrue);
+
+      // The notification's Pause/Play action drives the engine.
+      keepAlive.onTogglePlayPause!();
+      await tester.pump();
+      expect(keepAlive.updates.last.isPlaying, isFalse);
+      keepAlive.onTogglePlayPause!();
+      await tester.pump();
+      expect(keepAlive.updates.last.isPlaying, isTrue);
+
+      // After the run ends the action is inert.
+      await tester.tap(find.byKey(const ValueKey('stop-run')));
+      await tester.pump();
+      final updatesAfterStop = keepAlive.updates.length;
+      keepAlive.onTogglePlayPause!();
+      await tester.pump();
+      expect(keepAlive.updates.length, updatesAfterStop);
+
+      await tester.pumpWidget(const SizedBox());
     });
 
     testWidgets('starts and stops background keep-alive with the run',

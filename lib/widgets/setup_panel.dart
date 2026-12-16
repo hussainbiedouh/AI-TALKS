@@ -233,8 +233,9 @@ class _SetupPanelState extends State<SetupPanel> {
   void _clampRow(_AgentRow row, ModelCatalog catalog) {
     final bases = catalog.baseModels;
     if (bases.isEmpty) {
-      row.model = '';
-      row.variant = null;
+      // No catalog yet: keep the saved model/variant so a loaded scenario
+      // reappears once models load. Start validation already blocks unusable
+      // configs, and didUpdateWidget re-clamps when the catalog arrives.
       return;
     }
     if (!bases.contains(row.model)) row.model = bases.first;
@@ -252,6 +253,8 @@ class _SetupPanelState extends State<SetupPanel> {
 
   /// Variant actually shown and emitted: always valid for the catalog.
   String? _selectedVariant(_AgentRow row, ModelCatalog catalog) {
+    // No catalog to judge against: keep the saved variant instead of wiping it.
+    if (catalog.baseModels.isEmpty) return row.variant;
     final variants =
         row.model.isEmpty ? <String>[] : catalog.variantsOf(row.model);
     if (variants.isEmpty) return null;
@@ -663,6 +666,7 @@ class _SetupPanelState extends State<SetupPanel> {
                   final wait = SizedBox(
                     width: 88,
                     child: TextField(
+                      key: const ValueKey('wait-field'),
                       controller: _waitController,
                       keyboardType: TextInputType.number,
                       onChanged: (_) => setState(() {}),

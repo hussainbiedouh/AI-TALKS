@@ -534,6 +534,7 @@ class SimulationEngine extends ChangeNotifier {
       voiceName: agent.voiceName,
       voiceLocale: agent.voiceLocale,
       speed: agent.voiceSpeed,
+      displayLabel: '${agent.name}: $text',
     );
     _pickNextAgent();
 

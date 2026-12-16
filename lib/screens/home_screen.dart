@@ -28,6 +28,7 @@ class HomeScreen extends StatefulWidget {
     this.keepAlive,
     this.scenarios,
     this.conversations,
+    this.apiClientFactory,
   });
 
   final SettingsStore? store;
@@ -36,6 +37,9 @@ class HomeScreen extends StatefulWidget {
   final BackgroundKeepAlive? keepAlive;
   final ScenarioStore? scenarios;
   final ConversationStore? conversations;
+
+  /// Test seam: replaces the store-backed client factory.
+  final ApiClient Function()? apiClientFactory;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -136,16 +140,19 @@ class _HomeScreenState extends State<HomeScreen> {
     unawaited(_tts.init().catchError((Object _) {}));
     unawaited(_loadVoices());
     _engine = SimulationEngine(
-      clientFactory: () => ApiClient(
-        endpoint: _store?.endpoint ?? '',
-        apiKey: _store?.apiKey ?? '',
-      ),
+      clientFactory: widget.apiClientFactory ??
+          () => ApiClient(
+                endpoint: _store?.endpoint ?? '',
+                apiKey: _store?.apiKey ?? '',
+              ),
       tts: _tts,
       // The engine is built before the store loads, so availability is
       // checked when the search actually runs, not here.
       webSearch: _webSearchGuarded,
     );
     _engine.addListener(_onEngineChanged);
+    _tts.currentLabel.addListener(_updateNotification);
+    _keepAlive.onTogglePlayPause = _togglePause;
     final injected = widget.store;
     if (injected != null) {
       _store = injected;
@@ -173,7 +180,9 @@ class _HomeScreenState extends State<HomeScreen> {
   void dispose() {
     _engine.removeListener(_onEngineChanged);
     if (_keepAliveActive) unawaited(_keepAlive.stop().catchError((Object _) {}));
+    _keepAlive.onTogglePlayPause = null;
     _engine.dispose();
+    _tts.currentLabel.removeListener(_updateNotification);
     _tts.dispose();
     _scrollController.dispose();
     _steerController.dispose();
@@ -464,8 +473,12 @@ class _HomeScreenState extends State<HomeScreen> {
         _scrollController.jumpTo(_scrollController.position.maxScrollExtent);
       });
     }
-    // Save per message/steer and on pause/stop, never on the 1s tick.
-    if (countChanged || statusChanged) _saveActiveConversation();
+    // Save and refresh the notification per message/steer and on pause/stop,
+    // never on the 1s tick.
+    if (countChanged || statusChanged) {
+      _saveActiveConversation();
+      _updateNotification();
+    }
   }
 
   Future<void> _openSettings() async {
@@ -573,6 +586,49 @@ class _HomeScreenState extends State<HomeScreen> {
     unawaited(_applyTtsEnabled(!_tts.enabled));
   }
 
+  /// Pause/Play from the notification action.
+  void _togglePause() {
+    if (!_engine.running) return;
+    if (_engine.paused) {
+      _engine.resume();
+    } else {
+      _engine.pause();
+    }
+  }
+
+  /// Refreshes the ongoing notification. Called on real changes only, never
+  /// on the 1s countdown tick.
+  void _updateNotification() {
+    if (!_engine.running) return;
+    final paused = _engine.paused;
+    final text = _lastNotificationText();
+    unawaited(_keepAlive
+        .update(text: paused ? 'Paused - $text' : text, isPlaying: !paused)
+        .catchError((Object _) {}));
+  }
+
+  /// The line shown in the notification: what TTS is reading when enabled,
+  /// else the latest transcript message, else a generic fallback.
+  String _lastNotificationText() {
+    if (_tts.enabled) {
+      final label = _tts.currentLabel.value;
+      if (label != null && label.isNotEmpty) return _oneLine(label);
+    }
+    for (final message in _engine.messages.reversed) {
+      if (message.isError) continue;
+      final name = message.isSteer ? 'You' : message.agentName;
+      if (name == null || message.text.trim().isEmpty) continue;
+      return _oneLine('$name: ${message.text}');
+    }
+    return 'Simulation running';
+  }
+
+  static String _oneLine(String text) {
+    final single = text.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (single.length <= 100) return single;
+    return '${single.substring(0, 99)}…';
+  }
+
   Future<void> _applyTtsEnabled(bool enabled) async {
     try {
       await _tts.setEnabled(enabled);
@@ -580,6 +636,7 @@ class _HomeScreenState extends State<HomeScreen> {
       // Keep the icon in sync even if the platform engine fails.
     }
     if (mounted) setState(() {});
+    _updateNotification();
   }
 
   /// Countdown denominator for the status bar: the wait it started from.

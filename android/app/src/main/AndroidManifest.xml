@@ -5,6 +5,12 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
+    <!-- Guards the notification's Pause/Play broadcast on pre-Android-13,
+         where dynamic receivers cannot be registered non-exported. -->
+    <permission
+        android:name="com.aitalk.ai_talks.KEEP_ALIVE_TOGGLE"
+        android:protectionLevel="signature"/>
+    <uses-permission android:name="com.aitalk.ai_talks.KEEP_ALIVE_TOGGLE"/>
     <!-- Android 11+ package visibility: lets the app list installed TTS engines/voices. -->
     <queries>
         <intent>
