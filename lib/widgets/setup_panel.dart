@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../instruction_enhancer.dart';
 import '../models.dart';
+import '../theme.dart';
 import '../tts_service.dart';
 
 class SetupPanel extends StatefulWidget {
@@ -535,7 +536,7 @@ class _SetupPanelState extends State<SetupPanel> {
                   title,
                   style: theme.textTheme.titleSmall?.copyWith(
                     fontWeight: FontWeight.w600,
-                    color: theme.colorScheme.primary,
+                    color: AppColors.accentText(theme.brightness),
                   ),
                 ),
               ),

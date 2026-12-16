@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../api_client.dart';
 import '../google_search.dart';
 import '../retry.dart';
+import '../theme.dart';
 
 /// Default validator for the sheet: the live Google Custom Search check.
 Future<WebSearchKeyCheck> _validateGoogleSearch(String apiKey, String cx) =>
@@ -478,8 +479,9 @@ class _SettingsSheetState extends State<SettingsSheet> {
                 const SizedBox(height: 8),
                 Text(
                   _statusMessage!,
-                  style: theme.textTheme.bodySmall
-                      ?.copyWith(color: theme.colorScheme.primary),
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: AppColors.accentText(theme.brightness),
+                  ),
                 ),
               ],
               if (_error != null) ...[

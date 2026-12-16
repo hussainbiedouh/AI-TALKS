@@ -12,6 +12,7 @@ import '../retry.dart';
 import '../scenario_store.dart';
 import '../settings_store.dart';
 import '../simulation_engine.dart';
+import '../theme.dart';
 import '../tts_service.dart';
 import '../widgets/message_bubble.dart';
 import '../widgets/motion.dart';
@@ -58,38 +59,29 @@ const List<Color> _agentPalette = [
   Color(0xFFF06292), // pink
 ];
 
-/// Telegram-style chat backdrop accents: one step per appended message.
-/// Muted, and only the low-alpha wash changes, so text contrast against the
-/// fixed base colors holds in both themes.
+/// Warm accents: the rotation stays subtle over the chat base.
 const List<Color> _chatPalette = [
-  Color(0xFF7C6CF0), // violet (app base)
-  Color(0xFF4E8FD0), // blue
-  Color(0xFF3F9E86), // teal
-  Color(0xFFB0763C), // amber
-  Color(0xFFB05A82), // rose
+  AppColors.amber,
+  AppColors.amberDeep,
+  AppColors.warmOrange,
+  AppColors.terracotta,
+  AppColors.ochre,
 ];
 
-/// Radial wash over a fixed base. [accent] rotates with the chat; the base
-/// colors are brightness-matched so text stays readable in both themes.
-BoxDecoration _backdropFor(Brightness brightness, Color accent) =>
-    BoxDecoration(
-      gradient: RadialGradient(
-        center: const Alignment(-0.8, -0.9),
-        radius: 1.5,
-        colors: brightness == Brightness.dark
-            ? [
-                accent.withValues(alpha: 0.4),
-                const Color(0xFF1B1728),
-                const Color(0xFF0C0B12),
-              ]
-            : [
-                accent.withValues(alpha: 0.55),
-                const Color(0xFFF4F1FB),
-                const Color(0xFFE4DFF2),
-              ],
-        stops: const [0.0, 0.45, 1.0],
-      ),
-    );
+/// Radial wash over the chat base. [accent] rotates with the chat and only
+/// the low-alpha wash changes, so text contrast holds in both themes.
+BoxDecoration _backdropFor(Brightness brightness, Color accent) {
+  final dark = brightness == Brightness.dark;
+  final base = dark ? AppColors.darkBackground : AppColors.cream;
+  return BoxDecoration(
+    gradient: RadialGradient(
+      center: const Alignment(-0.8, -0.9),
+      radius: 1.5,
+      colors: [accent.withValues(alpha: dark ? 0.22 : 0.18), base, base],
+      stops: const [0.0, 0.55, 1.0],
+    ),
+  );
+}
 
 class _HomeScreenState extends State<HomeScreen> {
   final ScrollController _scrollController = ScrollController();
@@ -549,7 +541,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Color _accentFor(ChatMessage message) {
     final theme = Theme.of(context);
     final name = message.agentName;
-    if (name == null) return theme.colorScheme.primary;
+    if (name == null) return AppColors.accentText(theme.brightness);
     final agents = _engine.config?.agents ?? const <AgentConfig>[];
     final index = agents.indexWhere((agent) => agent.name == name);
     final accent = index >= 0
@@ -663,7 +655,12 @@ class _HomeScreenState extends State<HomeScreen> {
         drawer: _buildDrawer(context),
         appBar: AppBar(
           title: const Text('AI TALKS'),
-          backgroundColor: Theme.of(context).colorScheme.surfaceContainer,
+          backgroundColor: Theme.of(context).brightness == Brightness.dark
+              ? AppColors.darkSurface
+              : AppColors.amber,
+          foregroundColor: Theme.of(context).brightness == Brightness.dark
+              ? AppColors.textOnDark
+              : AppColors.nearBlack,
           elevation: 0,
           scrolledUnderElevation: 0,
           surfaceTintColor: Colors.transparent,
@@ -746,6 +743,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _buildDrawer(BuildContext context) {
     final theme = Theme.of(context);
     return Drawer(
+      backgroundColor: theme.colorScheme.surface,
       child: SafeArea(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -789,7 +787,7 @@ class _HomeScreenState extends State<HomeScreen> {
                           leading: Icon(
                             Icons.forum_outlined,
                             color: selected
-                                ? theme.colorScheme.primary
+                                ? AppColors.accentText(theme.brightness)
                                 : theme.colorScheme.onSurfaceVariant,
                           ),
                           title: Text(

@@ -1,8 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'screens/home_screen.dart';
-
-const Color _seedColor = Color(0xFF7C6CF0);
+import 'theme.dart';
 
 void main() {
   final themeMode = ValueNotifier<ThemeMode>(ThemeMode.dark);
@@ -28,20 +27,8 @@ class AiTalksApp extends StatelessWidget {
       builder: (context, current, _) => MaterialApp(
         title: 'AI TALKS',
         debugShowCheckedModeBanner: false,
-        theme: ThemeData(
-          useMaterial3: true,
-          colorScheme: ColorScheme.fromSeed(
-            seedColor: _seedColor,
-            brightness: Brightness.light,
-          ),
-        ),
-        darkTheme: ThemeData(
-          useMaterial3: true,
-          colorScheme: ColorScheme.fromSeed(
-            seedColor: _seedColor,
-            brightness: Brightness.dark,
-          ),
-        ),
+        theme: appTheme(Brightness.light),
+        darkTheme: appTheme(Brightness.dark),
         themeMode: current,
         home: HomeScreen(themeMode: mode),
       ),

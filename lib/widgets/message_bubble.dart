@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
 import '../models.dart';
+import '../theme.dart';
 import 'motion.dart';
 
 /// True when the first strong character of [text] is right-to-left.
@@ -59,6 +60,20 @@ bool _isLtrRune(int rune) =>
     (rune >= 0xFF21 && rune <= 0xFF3A) || // fullwidth Latin
     (rune >= 0xFF41 && rune <= 0xFF5A) ||
     (rune >= 0xFF66 && rune <= 0xFF9D); // halfwidth kana
+
+/// Chat bubble: a 16px radius except the 4px corner nearest the speaker
+/// side, mirrored for RTL text.
+BorderRadius _bubbleRadius({required bool outgoing, required bool rtl}) {
+  const round = Radius.circular(16);
+  const tight = Radius.circular(4);
+  final tightOnRight = rtl ? !outgoing : outgoing;
+  return BorderRadius.only(
+    topLeft: round,
+    topRight: round,
+    bottomLeft: tightOnRight ? round : tight,
+    bottomRight: tightOnRight ? tight : round,
+  );
+}
 
 class MessageBubble extends StatelessWidget {
   const MessageBubble({
@@ -134,13 +149,13 @@ class MessageBubble extends StatelessWidget {
                 padding:
                     const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                 decoration: BoxDecoration(
-                  color: theme.colorScheme.surfaceContainerHigh
-                      .withValues(alpha: 0.6),
+                  color: AppColors.incomingBubble(theme.brightness),
+                  borderRadius: _bubbleRadius(outgoing: false, rtl: rtl),
+                  // Fills sit close to the backdrop's luminance: keep an edge.
                   border: Border.all(
                     color: theme.colorScheme.outlineVariant
-                        .withValues(alpha: 0.5),
+                        .withValues(alpha: 0.6),
                   ),
-                  borderRadius: BorderRadius.circular(12),
                 ),
                 child: MarkdownBody(
                   data: message.text,
@@ -247,7 +262,10 @@ MarkdownStyleSheet _markdownStyleSheet(ThemeData theme, {required bool rtl}) {
       color: codeBackground,
       borderRadius: BorderRadius.circular(8),
     ),
-    a: text.bodyMedium?.copyWith(color: scheme.primary),
+    a: text.bodyMedium?.copyWith(
+      color: AppColors.accentText(theme.brightness),
+      decoration: TextDecoration.underline,
+    ),
     blockquote: text.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
     blockquotePadding:
         EdgeInsets.fromLTRB(rtl ? 4 : 8, 4, rtl ? 8 : 4, 4),
@@ -260,7 +278,8 @@ MarkdownStyleSheet _markdownStyleSheet(ThemeData theme, {required bool rtl}) {
   );
 }
 
-/// Human steering directive: right-aligned, labelled, primary-tinted.
+/// Human steering directive: right-aligned, labelled, tinted like an
+/// outgoing bubble.
 class _SteerBubble extends StatelessWidget {
   const _SteerBubble({required this.message});
 
@@ -269,7 +288,6 @@ class _SteerBubble extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
     final rtl = isRtlText(message.text);
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
@@ -279,7 +297,7 @@ class _SteerBubble extends StatelessWidget {
           Text(
             'You',
             style: theme.textTheme.labelMedium?.copyWith(
-              color: scheme.primary,
+              color: AppColors.accentText(theme.brightness),
               fontWeight: FontWeight.w600,
             ),
           ),
@@ -287,15 +305,21 @@ class _SteerBubble extends StatelessWidget {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
             decoration: BoxDecoration(
-              color: scheme.primaryContainer.withValues(alpha: 0.35),
-              border: Border.all(color: scheme.primary.withValues(alpha: 0.6)),
-              borderRadius: BorderRadius.circular(12),
+              color: AppColors.outgoingBubble(theme.brightness),
+              // The steer bubble stays pinned to the sender side, so the tail
+              // stays there too whatever the text direction.
+              borderRadius: _bubbleRadius(outgoing: true, rtl: false),
+              border: Border.all(
+                color: theme.colorScheme.outlineVariant.withValues(alpha: 0.6),
+              ),
             ),
             child: Directionality(
               textDirection: rtl ? TextDirection.rtl : TextDirection.ltr,
               child: SelectableText(
                 message.text,
-                style: theme.textTheme.bodyMedium,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: AppColors.bubbleText(theme.brightness),
+                ),
               ),
             ),
           ),

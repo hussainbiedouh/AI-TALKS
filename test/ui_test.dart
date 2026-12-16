@@ -18,6 +18,7 @@ import 'package:ai_talks/widgets/settings_sheet.dart';
 import 'package:ai_talks/widgets/setup_panel.dart';
 import 'package:ai_talks/widgets/status_bar.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:http/http.dart' as http;
@@ -1360,6 +1361,53 @@ void main() {
       expect(find.text('You'), findsOneWidget);
       expect(find.text('focus on pricing'), findsOneWidget);
       expect(find.byType(CircleAvatar), findsNothing);
+    });
+
+    testWidgets('bubble corners tuck toward the speaker side',
+        (tester) async {
+      BorderRadius radiusOf(WidgetTester tester, Finder content) {
+        final container = tester.widget<Container>(
+          find.ancestor(of: content, matching: find.byType(Container)).first,
+        );
+        return (container.decoration! as BoxDecoration).borderRadius!
+            as BorderRadius;
+      }
+
+      await tester.pumpWidget(_wrap(MessageBubble(
+        message: ChatMessage(agentName: 'Alice', text: 'Hello'),
+        accent: Colors.purple,
+      )));
+      expect(
+        radiusOf(tester, find.byType(MarkdownBody)).bottomLeft,
+        const Radius.circular(4),
+      );
+
+      // RTL text mirrors the incoming tail.
+      await tester.pumpWidget(_wrap(MessageBubble(
+        message: ChatMessage(agentName: 'Alice', text: 'مرحبا'),
+        accent: Colors.purple,
+      )));
+      final incomingRtl = radiusOf(tester, find.byType(MarkdownBody));
+      expect(incomingRtl.bottomRight, const Radius.circular(4));
+      expect(incomingRtl.bottomLeft, const Radius.circular(16));
+
+      await tester.pumpWidget(_wrap(MessageBubble(
+        message: ChatMessage(text: 'steer', isSteer: true),
+        accent: Colors.purple,
+      )));
+      final steer = radiusOf(tester, find.byType(SelectableText));
+      expect(steer.bottomRight, const Radius.circular(4));
+      expect(steer.bottomLeft, const Radius.circular(16));
+
+      // The steer bubble stays pinned right, so an RTL steer keeps its tail
+      // on the right too.
+      await tester.pumpWidget(_wrap(MessageBubble(
+        message: ChatMessage(text: 'مرحبا steer', isSteer: true),
+        accent: Colors.purple,
+      )));
+      final steerRtl = radiusOf(tester, find.byType(SelectableText));
+      expect(steerRtl.bottomRight, const Radius.circular(4));
+      expect(steerRtl.bottomLeft, const Radius.circular(16));
     });
 
     testWidgets('entrance animation runs only when animate is true',
