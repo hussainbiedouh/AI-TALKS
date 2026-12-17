@@ -198,6 +198,9 @@ class ChatMessage {
   /// agents and never spoken.
   final String? innerThought;
 
+  /// For steers: the single agent the directive is addressed to, if any.
+  final String? targetedAgentName;
+
   ChatMessage({
     this.agentName,
     required this.text,
@@ -205,6 +208,7 @@ class ChatMessage {
     this.isError = false,
     this.isSteer = false,
     this.innerThought,
+    this.targetedAgentName,
   }) : at = at ?? DateTime.now();
 
   Map<String, dynamic> toJson() => {
@@ -215,6 +219,8 @@ class ChatMessage {
         'isSteer': isSteer,
         if (innerThought != null && innerThought!.isNotEmpty)
           'innerThought': innerThought,
+        if (targetedAgentName != null)
+          'targetedAgentName': targetedAgentName,
       };
 
   factory ChatMessage.fromJson(Map<String, dynamic> json) => ChatMessage(
@@ -224,6 +230,7 @@ class ChatMessage {
         isError: json['isError'] as bool? ?? false,
         isSteer: json['isSteer'] as bool? ?? false,
         innerThought: json['innerThought'] as String?,
+        targetedAgentName: json['targetedAgentName'] as String?,
       );
 }
 

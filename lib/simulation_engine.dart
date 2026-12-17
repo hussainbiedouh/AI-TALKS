@@ -132,10 +132,16 @@ List<Map<String, String>> buildChatPayload({
 
   for (final message in visible) {
     if (message.isSteer) {
+      final target = message.targetedAgentName;
+      // A targeted steer is invisible to every other agent.
+      if (target != null && target != agent.name.trim()) continue;
       messages.add({
         'role': 'user',
-        'content': '[Message from the human user - not an agent. Use it to '
-            'steer the conversation]: ${message.text}',
+        'content': target == null
+            ? '[Message from the human user - not an agent. Use it to '
+                'steer the conversation]: ${message.text}'
+            : '[Message from the human user for you only - not an agent]: '
+                '${message.text}',
       });
       continue;
     }
@@ -314,8 +320,48 @@ class SimulationEngine extends ChangeNotifier {
   void addSteer(String text) {
     final trimmed = text.trim();
     if (trimmed.isEmpty || !_running) return;
-    _messages.add(ChatMessage(text: trimmed, isSteer: true));
+    final (target, cleaned) = _parseSteerTarget(
+      trimmed,
+      _config?.agents ?? const <AgentConfig>[],
+    );
+    _messages.add(ChatMessage(
+      text: cleaned,
+      isSteer: true,
+      targetedAgentName: target,
+    ));
     _notify();
+  }
+
+  /// Resolves @mentions to one agent. Names match case-insensitively, may
+  /// contain spaces, and the longest name wins ('@Agent 1' before '@Agent').
+  /// Exactly one distinct match targets the steer and is stripped from the
+  /// text; anything else stays a global steer with the text intact.
+  static (String? target, String text) _parseSteerTarget(
+    String text,
+    List<AgentConfig> agents,
+  ) {
+    final names = [
+      for (final agent in agents)
+        if (agent.name.trim().isNotEmpty) agent.name.trim(),
+    ]..sort((a, b) => b.length.compareTo(a.length));
+    var remaining = text;
+    final matches = <String>{};
+    for (final name in names) {
+      // A mention ends at whitespace, punctuation or the end of the text.
+      final pattern = RegExp(
+        '@${RegExp.escape(name)}(?=' r'[\s,.:;!?)]|$)',
+        caseSensitive: false,
+      );
+      if (!pattern.hasMatch(remaining)) continue;
+      matches.add(name);
+      remaining = remaining.replaceAll(pattern, ' ');
+    }
+    if (matches.length != 1) return (null, text);
+    var cleaned = remaining.replaceAll(RegExp(r'\s+'), ' ').trim();
+    // Drop a separator left dangling by the stripped mention.
+    cleaned = cleaned.replaceFirst(RegExp(r'^[,.:;!?]\s*'), '');
+    // Never store an empty steer: fall back to the original text.
+    return (matches.single, cleaned.isEmpty ? text : cleaned);
   }
 
   void stop() {

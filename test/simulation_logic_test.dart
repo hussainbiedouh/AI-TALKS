@@ -319,6 +319,57 @@ void main() {
       expect(bobLine['role'], 'user');
     });
 
+    test('a targeted steer reaches only its agent', () {
+      final steer = ChatMessage(
+        text: 'summarize please',
+        isSteer: true,
+        targetedAgentName: 'Alice',
+      );
+      final forAlice = payloadFor([steer], agent: agents.first);
+      expect(forAlice[1], {
+        'role': 'user',
+        'content': '[Message from the human user for you only - not an agent]: '
+            'summarize please',
+      });
+
+      final forBob = payloadFor([steer], agent: agents[1]);
+      expect(
+        forBob.any((line) => line['content']!.contains('summarize please')),
+        isFalse,
+      );
+      expect(forBob.last, {
+        'role': 'user',
+        'content': 'Start the conversation as Bob.',
+      });
+    });
+
+    test('a targeted steer does not hide the continue nudge', () {
+      final payload = payloadFor([
+        ChatMessage(agentName: 'Alice', text: 'part 1'),
+        ChatMessage(
+          text: 'go on',
+          isSteer: true,
+          targetedAgentName: 'Alice',
+        ),
+      ], agent: agents.first);
+      expect(payload.last['content'], contains('Continue your own line'));
+    });
+
+    test('a global steer reaches every agent', () {
+      final steer = ChatMessage(text: 'be brief', isSteer: true);
+      for (final agent in agents) {
+        final payload = payloadFor([steer], agent: agent);
+        expect(
+          payload.any((line) => line['content']!.contains('be brief')),
+          isTrue,
+        );
+        expect(
+          payload.any((line) => line['content']!.contains('for you only')),
+          isFalse,
+        );
+      }
+    });
+
     test('a steer does not hide the consecutive-own nudge', () {
       final payload = payloadFor([
         ChatMessage(agentName: 'Alice', text: 'part 1'),
@@ -356,6 +407,35 @@ void main() {
   });
 
   group('SimulationEngine', () {
+    Future<SimulationEngine> startWaitingEngine(List<String> names) async {
+      final engine = SimulationEngine(
+        clientFactory: () => ApiClient(
+          endpoint: 'https://x/v1',
+          apiKey: 'k',
+          httpClient: MockClient((_) async => http.Response(
+                jsonEncode({
+                  'choices': [
+                    {
+                      'message': {'content': 'reply'},
+                    },
+                  ],
+                }),
+                200,
+              )),
+        ),
+        tts: TtsService(tts: FakeTts()),
+      );
+      addTearDown(engine.dispose);
+      engine.start(RunConfig(
+        agents: [
+          for (final name in names) AgentConfig(name: name, model: 'm1'),
+        ],
+        waitBetweenCallsSeconds: 60,
+      ));
+      await waitUntil(() => engine.status == EngineStatus.waiting);
+      return engine;
+    }
+
     test(
         'runs turns, speaks without blocking, and ignores late results after stop',
         () async {
@@ -456,6 +536,36 @@ void main() {
       expect(engine.messages.single.text, 'Hi there');
       expect(engine.messages.single.innerThought, 'Keep it short');
       expect(fakeTts.spoken, ['Hi there']); // never the thought
+      engine.stop();
+    });
+
+    test('addSteer resolves @mentions to one agent', () async {
+      final engine = await startWaitingEngine(['Agent', 'Agent 1']);
+
+      engine.addSteer('@Agent 1 please summarize');
+      expect(engine.messages.last.targetedAgentName, 'Agent 1');
+      expect(engine.messages.last.text, 'please summarize');
+
+      engine.addSteer('@agent 1 again'); // case-insensitive
+      expect(engine.messages.last.targetedAgentName, 'Agent 1');
+      expect(engine.messages.last.text, 'again');
+
+      engine.addSteer('@Nobody hi'); // unknown: intact, global
+      expect(engine.messages.last.targetedAgentName, isNull);
+      expect(engine.messages.last.text, '@Nobody hi');
+
+      engine.addSteer('@Agent @Agent 1 both'); // multiple: global
+      expect(engine.messages.last.targetedAgentName, isNull);
+      expect(engine.messages.last.text, '@Agent @Agent 1 both');
+
+      engine.addSteer('@Agent 1, summarize'); // punctuation boundary
+      expect(engine.messages.last.targetedAgentName, 'Agent 1');
+      expect(engine.messages.last.text, 'summarize');
+
+      engine.addSteer('@Agent 1'); // mention only: keep the original text
+      expect(engine.messages.last.targetedAgentName, 'Agent 1');
+      expect(engine.messages.last.text, '@Agent 1');
+
       engine.stop();
     });
 

@@ -924,7 +924,8 @@ class _HomeScreenState extends State<HomeScreen> {
                         enabled: running,
                         onSubmitted: (_) => _sendSteer(),
                         decoration: const InputDecoration(
-                          hintText: 'Steer the conversation...',
+                          hintText:
+                            'Steer the conversation... (@name to target one agent)',
                           isDense: true,
                           border: InputBorder.none,
                           contentPadding:

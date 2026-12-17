@@ -1363,6 +1363,24 @@ void main() {
       expect(find.byType(CircleAvatar), findsNothing);
     });
 
+    testWidgets('a targeted steer shows the only-for label', (tester) async {
+      await tester.pumpWidget(_wrap(MessageBubble(
+        message: ChatMessage(
+          text: 'summarize',
+          isSteer: true,
+          targetedAgentName: 'Alice',
+        ),
+        accent: Colors.purple,
+      )));
+      expect(find.text('Only @Alice'), findsOneWidget);
+
+      await tester.pumpWidget(_wrap(MessageBubble(
+        message: ChatMessage(text: 'summarize', isSteer: true),
+        accent: Colors.purple,
+      )));
+      expect(find.textContaining('Only @'), findsNothing);
+    });
+
     testWidgets('inner thought is collapsed until tapped', (tester) async {
       final message = ChatMessage(
         agentName: 'Alice',

@@ -390,6 +390,13 @@ class _SteerBubble extends StatelessWidget {
               fontWeight: FontWeight.w600,
             ),
           ),
+          if (message.targetedAgentName != null)
+            Text(
+              'Only @${message.targetedAgentName}',
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
           const SizedBox(height: 4),
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),

@@ -135,6 +135,7 @@ void main() {
         isError: true,
         isSteer: true,
         innerThought: 'private reasoning',
+        targetedAgentName: 'Alice',
       );
       final restored = ChatMessage.fromJson(message.toJson());
       expect(restored.agentName, 'Alice');
@@ -143,6 +144,7 @@ void main() {
       expect(restored.isError, isTrue);
       expect(restored.isSteer, isTrue);
       expect(restored.innerThought, 'private reasoning');
+      expect(restored.targetedAgentName, 'Alice');
     });
 
     test('an empty thought is not serialized', () {
