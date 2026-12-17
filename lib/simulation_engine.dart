@@ -54,20 +54,34 @@ class TurnPicker {
 /// Accepts the two-part JSON format; anything else is a legacy plain reply.
 (String reply, String? innerThought) parseAgentReply(String content) {
   final direct = _tryParseReply(content);
-  if (direct != null) return direct;
+  if (direct != null) return _sanitizeParsed(direct);
   // Models often wrap the JSON in a fence or a sentence: try the first {...}.
   final start = content.indexOf('{');
   final end = content.lastIndexOf('}');
   if (start >= 0 && end > start) {
     final embedded = _tryParseReply(content.substring(start, end + 1));
-    if (embedded != null) return embedded;
+    if (embedded != null) return _sanitizeParsed(embedded);
   }
   // Broken two-part JSON (truncated, or no reply): salvage what is there so
   // the private thought never becomes the visible reply.
   final salvaged = _salvageTwoPart(content);
-  if (salvaged != null) return salvaged;
-  // Legacy models answer with plain text.
-  return (content, null);
+  if (salvaged != null) return _sanitizeParsed(salvaged);
+  // Legacy models answer with plain text - but never echo a leaked marker.
+  final cleaned = sanitizeThoughtLeaks(content);
+  if (cleaned.isEmpty && content.trim().isNotEmpty) {
+    return (_emptyReplyFallback, null);
+  }
+  return (cleaned, null);
+}
+
+/// Short stand-in when stripping leaves nothing to show.
+const String _emptyReplyFallback = '(continued)';
+
+/// Strips echoed private markers from a parsed reply, keeping the thought.
+(String, String?) _sanitizeParsed((String reply, String? thought) parsed) {
+  final cleaned = sanitizeThoughtLeaks(parsed.$1);
+  if (cleaned == parsed.$1) return parsed;
+  return (cleaned.isEmpty ? _emptyReplyFallback : cleaned, parsed.$2);
 }
 
 (String, String?)? _salvageTwoPart(String content) {
@@ -132,6 +146,9 @@ List<Map<String, String>> buildChatPayload({
         '- Assistant messages are YOUR OWN earlier messages (they have no '
         'name prefix). They belong to you - never treat them as another '
         'agent, and never reply to yourself.\n'
+        '- Lines starting with "note to self:" are your own private earlier '
+        'thoughts - internal reminders only. Never quote or repeat them in '
+        'your reply.\n'
         'You are ${agent.name} on every turn, even when your own words '
         'appear earlier in the transcript.')
     ..write('\nReply with your message only - no name prefix, no meta commentary.')
@@ -183,7 +200,8 @@ List<Map<String, String>> buildChatPayload({
     if (thought != null && thought.isNotEmpty) {
       messages.add({
         'role': 'assistant',
-        'content': '[Your private earlier thought]: $thought',
+        // Flattened: a multi-line thought would leak its continuation lines.
+        'content': 'note to self: ${thought.replaceAll(RegExp(r'\s+'), ' ')}',
       });
     }
   }

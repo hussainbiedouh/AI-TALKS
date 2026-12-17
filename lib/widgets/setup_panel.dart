@@ -4,6 +4,7 @@ import '../instruction_enhancer.dart';
 import '../models.dart';
 import '../theme.dart';
 import '../tts_service.dart';
+import 'searchable_dropdown.dart';
 
 class SetupPanel extends StatefulWidget {
   const SetupPanel({
@@ -199,6 +200,7 @@ class _SetupPanelState extends State<SetupPanel> {
   }
 
   _AgentRow _restoreRow(AgentConfig agent, ModelCatalog catalog) {
+    // _clampRow splits an exact saved id ('m:free') into base + variant.
     final row = _AgentRow(
       name: agent.name,
       model: agent.model,
@@ -239,7 +241,16 @@ class _SetupPanelState extends State<SetupPanel> {
       // configs, and didUpdateWidget re-clamps when the catalog arrives.
       return;
     }
-    if (!bases.contains(row.model)) row.model = bases.first;
+    if (!bases.contains(row.model)) {
+      // A saved exact id ('m:free') is split instead of being replaced.
+      final (base, splitVariant) = ModelCatalog.split(row.model);
+      if (bases.contains(base)) {
+        row.model = base;
+        row.variant ??= splitVariant;
+      } else {
+        row.model = bases.first;
+      }
+    }
     final variants = catalog.variantsOf(row.model);
     if (variants.isEmpty) {
       row.variant = null;
@@ -381,7 +392,12 @@ class _SetupPanelState extends State<SetupPanel> {
           for (final row in _agents)
             AgentConfig(
               name: row.nameController.text.trim(),
-              model: row.model,
+              // Exact pulled id: keeps the provider's separator on the wire.
+              model: _catalog.resolve(
+                    row.model,
+                    _selectedVariant(row, _catalog),
+                  ) ??
+                  row.model,
               variant: _selectedVariant(row, _catalog),
               voiceName: row.voice?.name,
               voiceLocale: row.voice?.locale,
@@ -747,6 +763,7 @@ class _SetupPanelState extends State<SetupPanel> {
 
     final theme = Theme.of(context);
     return Container(
+      key: ObjectKey(row),
       margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
@@ -756,96 +773,99 @@ class _SetupPanelState extends State<SetupPanel> {
       ),
       child: Column(
         children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                flex: 3,
-                child: TextField(
-                  key: ValueKey('agent-name-$index'),
-                  controller: row.nameController,
-                  onChanged: (_) => setState(() {}),
-                  decoration: InputDecoration(
-                    labelText: 'Agent ${index + 1}',
-                    isDense: true,
-                    border: const OutlineInputBorder(),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                flex: 2,
-                child: InputDecorator(
-                  decoration: const InputDecoration(
-                    labelText: 'Model',
-                    isDense: true,
-                    border: OutlineInputBorder(),
-                    contentPadding:
-                        EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                  ),
-                  child: DropdownButtonHideUnderline(
-                    child: DropdownButton<String>(
-                      key: ValueKey('agent-model-$index'),
-                      isExpanded: true,
-                      value: bases.contains(row.model) ? row.model : null,
-                      hint: Text(
-                        bases.isEmpty ? 'No models' : 'Select',
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      items: [
-                        for (final base in bases)
-                          DropdownMenuItem(
-                            value: base,
-                            child: Text(base, overflow: TextOverflow.ellipsis),
-                          ),
-                      ],
-                      onChanged: bases.isEmpty
-                          ? null
-                          : (value) {
-                              if (value != null) _onModelChanged(row, value);
-                            },
-                    ),
-                  ),
-                ),
-              ),
-            ],
+          TextField(
+            key: ValueKey('agent-name-$index'),
+            controller: row.nameController,
+            onChanged: (_) => setState(() {}),
+            decoration: InputDecoration(
+              labelText: 'Agent ${index + 1}',
+              isDense: true,
+              border: const OutlineInputBorder(),
+            ),
           ),
+          const SizedBox(height: 8),
+          SearchableDropdown<String>(
+            key: ValueKey('agent-model-$index'),
+            label: 'Model',
+            fieldKey: ValueKey('agent-model-search-$index'),
+            optionKeyPrefix: 'agent-model-$index',
+            items: bases,
+            labelOf: (base) => base,
+            // 'free' must find 'deepseek-r1:free', not just the base label.
+            searchTextOf: (base) => catalog.idsOf(base).join(' '),
+            selected: bases.contains(row.model) ? row.model : null,
+            hintText: bases.isEmpty
+                ? 'No models - pull them in settings'
+                : 'Select model',
+            enabled: bases.isNotEmpty,
+            onSelected: (value) => _onModelChanged(row, value),
+          ),
+          if (variants.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            SearchableDropdown<String>(
+              key: ValueKey('agent-variant-$index'),
+              label: 'Variant',
+              fieldKey: ValueKey('agent-variant-search-$index'),
+              optionKeyPrefix: 'agent-variant-$index',
+              items: [
+                if (catalog.baseListedAlone(row.model)) '',
+                ...variants,
+              ],
+              labelOf: (variant) => variant.isEmpty ? 'None' : variant,
+              selected: selectedVariant ?? '',
+              searchHintText: 'Search variants...',
+              noMatchText: 'No variants match',
+              onSelected: (value) => setState(() {
+                row.variant = value.isEmpty ? null : value;
+              }),
+            ),
+          ],
           const SizedBox(height: 8),
           Row(
             children: [
-              if (variants.isNotEmpty) ...[
-                Expanded(
-                  child: InputDecorator(
-                    decoration: const InputDecoration(
-                      labelText: 'Variant',
-                      isDense: true,
-                      border: OutlineInputBorder(),
-                      contentPadding:
-                          EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                    ),
-                    child: DropdownButtonHideUnderline(
-                      child: DropdownButton<String>(
-                        key: ValueKey('agent-variant-$index'),
-                        isExpanded: true,
-                        value: selectedVariant ?? '',
-                        items: [
-                          if (catalog.baseListedAlone(row.model))
-                            const DropdownMenuItem(
-                                value: '', child: Text('None')),
-                          for (final variant in variants)
-                            DropdownMenuItem(
-                                value: variant, child: Text(variant)),
-                        ],
-                        onChanged: (value) => setState(() {
-                          row.variant =
-                              (value == null || value.isEmpty) ? null : value;
-                        }),
+              Expanded(
+                child: widget.voices.isEmpty
+                    ? Text(
+                        'No TTS voices found',
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .onSurfaceVariant,
+                            ),
+                      )
+                    : InputDecorator(
+                        decoration: const InputDecoration(
+                          labelText: 'Voice',
+                          isDense: true,
+                          border: OutlineInputBorder(),
+                          contentPadding: EdgeInsets.symmetric(
+                              horizontal: 12, vertical: 8),
+                        ),
+                        child: DropdownButtonHideUnderline(
+                          child: DropdownButton<TtsVoice?>(
+                            key: ValueKey('agent-voice-$index'),
+                            isExpanded: true,
+                            value: row.voice,
+                            items: [
+                              const DropdownMenuItem<TtsVoice?>(
+                                child: Text('Default'),
+                              ),
+                              for (final voice in widget.voices)
+                                DropdownMenuItem<TtsVoice?>(
+                                  value: voice,
+                                  child: Text(
+                                    '${voice.locale} - ${voice.name}',
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                            ],
+                            onChanged: (value) =>
+                                setState(() => row.voice = value),
+                          ),
+                        ),
                       ),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-              ],
+              ),
+              const SizedBox(width: 8),
               SizedBox(
                 width: 92,
                 child: InputDecorator(
@@ -891,46 +911,6 @@ class _SetupPanelState extends State<SetupPanel> {
               ),
             ],
           ),
-          const SizedBox(height: 8),
-          if (widget.voices.isEmpty)
-            Text(
-              'No TTS voices found',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
-            )
-          else
-            InputDecorator(
-              decoration: const InputDecoration(
-                labelText: 'Voice',
-                isDense: true,
-                border: OutlineInputBorder(),
-                contentPadding:
-                    EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              ),
-              child: DropdownButtonHideUnderline(
-                child: DropdownButton<TtsVoice?>(
-                  key: ValueKey('agent-voice-$index'),
-                  isExpanded: true,
-                  value: row.voice,
-                  items: [
-                    const DropdownMenuItem<TtsVoice?>(
-                      child: Text('Default'),
-                    ),
-                    for (final voice in widget.voices)
-                      DropdownMenuItem<TtsVoice?>(
-                        value: voice,
-                        child: Text(
-                          '${voice.locale} - ${voice.name}',
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                  ],
-                  onChanged: (value) =>
-                      setState(() => row.voice = value),
-                ),
-              ),
-            ),
         ],
       ),
     );

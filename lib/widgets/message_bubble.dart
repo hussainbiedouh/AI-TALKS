@@ -105,6 +105,8 @@ class MessageBubble extends StatelessWidget {
     final initial = trimmed.isEmpty ? '?' : trimmed[0].toUpperCase();
     final rtl = isRtlText(message.text);
     final thought = message.innerThought?.trim();
+    // Display-only net: a model may echo its private history marker.
+    final displayText = sanitizeThoughtLeaks(message.text);
     final content = Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -166,7 +168,7 @@ class MessageBubble extends StatelessWidget {
                   ),
                 ),
                 child: MarkdownBody(
-                  data: message.text,
+                  data: displayText,
                   selectable: true,
                   imageBuilder: _inlineImageOnly,
                   styleSheet: _markdownStyleSheet(theme, rtl: rtl),

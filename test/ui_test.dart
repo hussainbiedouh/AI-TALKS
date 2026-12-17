@@ -15,6 +15,7 @@ import 'package:ai_talks/tts_service.dart';
 import 'package:ai_talks/widgets/message_bubble.dart';
 import 'package:ai_talks/widgets/motion.dart';
 import 'package:ai_talks/widgets/settings_sheet.dart';
+import 'package:ai_talks/widgets/searchable_dropdown.dart';
 import 'package:ai_talks/widgets/setup_panel.dart';
 import 'package:ai_talks/widgets/status_bar.dart';
 import 'package:flutter/material.dart';
@@ -233,11 +234,11 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byKey(const ValueKey('agent-variant-0')), findsOneWidget);
-      final variant = tester.widget<DropdownButton<String>>(
+      final variant = tester.widget<SearchableDropdown<String>>(
         find.byKey(const ValueKey('agent-variant-0')),
       );
       // m2 is not listed alone, so the first variant is preselected.
-      expect(variant.value, 'high');
+      expect(variant.selected, 'high');
     });
 
     testWidgets('add and remove change the agent rows', (tester) async {
@@ -283,9 +284,9 @@ void main() {
       await tester.pumpWidget(build(const ['m1']));
       expect(
         tester
-            .widget<DropdownButton<String>>(
+            .widget<SearchableDropdown<String>>(
                 find.byKey(const ValueKey('agent-model-0')))
-            .value,
+            .selected,
         'm1',
       );
 
@@ -293,16 +294,16 @@ void main() {
       await tester.pumpWidget(build(const ['m2#high', 'm3']));
       expect(
         tester
-            .widget<DropdownButton<String>>(
+            .widget<SearchableDropdown<String>>(
                 find.byKey(const ValueKey('agent-model-0')))
-            .value,
+            .selected,
         'm2',
       );
       expect(
         tester
-            .widget<DropdownButton<String>>(
+            .widget<SearchableDropdown<String>>(
                 find.byKey(const ValueKey('agent-variant-0')))
-            .value,
+            .selected,
         'high',
       );
     });
@@ -555,16 +556,16 @@ void main() {
       );
       expect(
         tester
-            .widget<DropdownButton<String>>(
+            .widget<SearchableDropdown<String>>(
                 find.byKey(const ValueKey('agent-model-0')))
-            .value,
+            .selected,
         'm1',
       );
       expect(
         tester
-            .widget<DropdownButton<String>>(
+            .widget<SearchableDropdown<String>>(
                 find.byKey(const ValueKey('agent-variant-0')))
-            .value,
+            .selected,
         'high',
       );
       expect(
@@ -590,16 +591,16 @@ void main() {
       );
       expect(
         tester
-            .widget<DropdownButton<String>>(
+            .widget<SearchableDropdown<String>>(
                 find.byKey(const ValueKey('agent-model-1')))
-            .value,
+            .selected,
         'm2',
       );
       expect(
         tester
-            .widget<DropdownButton<String>>(
+            .widget<SearchableDropdown<String>>(
                 find.byKey(const ValueKey('agent-variant-1')))
-            .value,
+            .selected,
         'low',
       );
       expect(
@@ -670,8 +671,10 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Save').last);
       await tester.pumpAndSettle();
-      expect(saved!.agents.single.model, 'm1');
+      // The exact id survives even with no catalog to resolve against.
+      expect(saved!.agents.single.model, 'm1#high');
       expect(saved!.agents.single.variant, 'high');
+      expect(saved!.agents.single.wireModel, 'm1#high');
       expect(saved!.agents.single.name, 'Alice');
     });
 
@@ -704,16 +707,16 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         tester
-            .widget<DropdownButton<String>>(
+            .widget<SearchableDropdown<String>>(
                 find.byKey(const ValueKey('agent-model-0')))
-            .value,
+            .selected,
         'm1',
       );
       expect(
         tester
-            .widget<DropdownButton<String>>(
+            .widget<SearchableDropdown<String>>(
                 find.byKey(const ValueKey('agent-variant-0')))
-            .value,
+            .selected,
         'high',
       );
     });
@@ -762,18 +765,126 @@ void main() {
       expect(saved!.agents, hasLength(2));
       final first = saved!.agents[0];
       expect(first.name, 'Alice'); // trimmed
-      expect(first.model, 'm1');
+      expect(first.model, 'm1#high'); // exact pulled id
       expect(first.variant, 'high');
+      expect(first.wireModel, 'm1#high');
       expect(first.voiceName, 'Voice A');
       expect(first.voiceLocale, 'en-US');
       expect(first.voiceSpeed, 1.5);
       final second = saved!.agents[1];
       expect(second.name, 'Bob');
-      expect(second.model, 'm2');
+      expect(second.model, 'm2#low');
       expect(second.variant, 'low');
+      expect(second.wireModel, 'm2#low');
       expect(second.voiceName, 'Voice B');
       expect(second.voiceLocale, 'en-GB');
       expect(second.voiceSpeed, 0.75);
+    });
+
+    testWidgets('a colon variant can be picked and is saved exactly',
+        (tester) async {
+      _enlargeSurface(tester);
+      RunConfig? started;
+      await tester.pumpWidget(_wrap(SetupPanel(
+        modelIds: const ['deepseek-r1:free', 'deepseek-r1:paid', 'other'],
+        hasEndpoint: true,
+        onOpenSettings: () {},
+        onStart: (config) => started = config,
+      )));
+
+      await tester.tap(find.byKey(const ValueKey('agent-model-0')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+          find.byKey(const ValueKey('agent-model-0-deepseek-r1')).last);
+      await tester.pumpAndSettle();
+
+      // The variant control exists for a ':'-separated id.
+      expect(find.byKey(const ValueKey('agent-variant-0')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('agent-variant-0')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('agent-variant-0-paid')));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Start simulation'));
+      expect(started!.agents.single.model, 'deepseek-r1:paid');
+      expect(started!.agents.single.variant, 'paid');
+      expect(started!.agents.single.wireModel, 'deepseek-r1:paid');
+    });
+
+    testWidgets('model search filters by substring and selects',
+        (tester) async {
+      _enlargeSurface(tester);
+      await tester.pumpWidget(_wrap(SetupPanel(
+        modelIds: const ['deepseek-r1:free', 'free-user/model', 'llama-3'],
+        hasEndpoint: true,
+        onOpenSettings: () {},
+        onStart: (_) {},
+      )));
+      await tester.tap(find.byKey(const ValueKey('agent-model-0')));
+      await tester.pumpAndSettle();
+
+      // Empty query shows all models.
+      expect(find.byKey(const ValueKey('agent-model-0-deepseek-r1')),
+          findsOneWidget);
+      expect(find.byKey(const ValueKey('agent-model-0-free-user/model')),
+          findsOneWidget);
+      expect(
+          find.byKey(const ValueKey('agent-model-0-llama-3')), findsOneWidget);
+
+      // Case-insensitive substring anywhere, not prefix-only.
+      await tester.enterText(
+          find.byKey(const ValueKey('agent-model-search-0')), 'FREE');
+      await tester.pump();
+      expect(find.byKey(const ValueKey('agent-model-0-deepseek-r1')),
+          findsOneWidget);
+      expect(find.byKey(const ValueKey('agent-model-0-free-user/model')),
+          findsOneWidget);
+      expect(find.byKey(const ValueKey('agent-model-0-llama-3')), findsNothing);
+
+      // Empty state.
+      await tester.enterText(
+          find.byKey(const ValueKey('agent-model-search-0')), 'zzz');
+      await tester.pump();
+      expect(find.text('No models match'), findsOneWidget);
+
+      // Selecting a filtered entry updates the row.
+      await tester.enterText(
+          find.byKey(const ValueKey('agent-model-search-0')), 'llama');
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('agent-model-0-llama-3')));
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<SearchableDropdown<String>>(
+                find.byKey(const ValueKey('agent-model-0')))
+            .selected,
+        'llama-3',
+      );
+    });
+
+    testWidgets('each agent row keeps its own search', (tester) async {
+      _enlargeSurface(tester);
+      await tester.pumpWidget(_wrap(SetupPanel(
+        modelIds: const ['m1', 'm2'],
+        hasEndpoint: true,
+        onOpenSettings: () {},
+        onStart: (_) {},
+      )));
+      await tester.tap(find.byIcon(Icons.add));
+      await tester.pump();
+
+      await tester.tap(find.byKey(const ValueKey('agent-model-0')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+          find.byKey(const ValueKey('agent-model-search-0')), 'm2');
+      await tester.pump();
+      expect(find.byKey(const ValueKey('agent-model-0-m1')), findsNothing);
+
+      await tester.tap(find.byKey(const ValueKey('agent-model-1')));
+      await tester.pumpAndSettle();
+      // The second row is unfiltered.
+      expect(find.byKey(const ValueKey('agent-model-1-m1')), findsOneWidget);
+      expect(find.byKey(const ValueKey('agent-model-1-m2')), findsOneWidget);
     });
 
     testWidgets('web search toggle is disabled without a Google key',
@@ -1402,6 +1513,29 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('inner-thought-panel')), findsOneWidget);
       expect(find.text('Hmm, careful'), findsOneWidget);
+    });
+
+    testWidgets('a leaked marker is hidden in the bubble', (tester) async {
+      final message = ChatMessage(
+        agentName: 'Alice',
+        text: 'Hello\n[Your private earlier thought]: secret',
+      );
+      await tester.pumpWidget(_wrap(
+        MessageBubble(message: message, accent: Colors.purple),
+      ));
+      expect(find.textContaining('Hello', findRichText: true), findsOneWidget);
+      expect(find.textContaining('secret', findRichText: true), findsNothing);
+
+      // The current marker form is filtered too.
+      await tester.pumpWidget(_wrap(MessageBubble(
+        message: ChatMessage(
+          agentName: 'Alice',
+          text: 'Hello\nnote to self: secret',
+        ),
+        accent: Colors.purple,
+      )));
+      expect(find.textContaining('Hello', findRichText: true), findsOneWidget);
+      expect(find.textContaining('secret', findRichText: true), findsNothing);
     });
 
     testWidgets('no thought chip without a thought', (tester) async {

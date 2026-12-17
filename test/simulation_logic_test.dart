@@ -182,6 +182,34 @@ void main() {
       expect(noReplyThought, 'secret');
     });
 
+    test('strips an echoed private marker from the reply', () {
+      final content = jsonEncode({
+        'reply': 'Hello\n[Your private earlier thought]: secret',
+        'inner-thought': 't',
+      });
+      final (reply, thought) = parseAgentReply(content);
+      expect(reply, 'Hello');
+      expect(thought, 't');
+    });
+
+    test('a reply that is only a marker becomes the generic fallback', () {
+      final content = jsonEncode({
+        'reply': 'note to self: secret',
+        'inner-thought': 't',
+      });
+      final (reply, thought) = parseAgentReply(content);
+      expect(reply, '(continued)');
+      expect(thought, 't');
+    });
+
+    test('raw text with a leaked marker is stripped too', () {
+      expect(parseAgentReply('Sure\nnote to self: secret').$1, 'Sure');
+      expect(
+        parseAgentReply('[YOUR PRIVATE EARLIER THOUGHT]: secret').$1,
+        '(continued)',
+      );
+    });
+
     test('recovers JSON embedded in prose', () {
       expect(
         parseAgentReply('Sure! {"reply":"Fenced","inner-thought":"t"} done'),
@@ -324,7 +352,7 @@ void main() {
         ChatMessage(agentName: 'Bob', text: 'b1', innerThought: 'bob secret'),
       ], agent: agents.first); // Alice
       final contents = payload.map((line) => line['content']!).join('\n');
-      expect(contents, contains('[Your private earlier thought]: alice secret'));
+      expect(contents, contains('note to self: alice secret'));
       expect(contents, isNot(contains('bob secret')));
       // Bob's line is only his reply, never his thought.
       final bobLine =
@@ -348,13 +376,13 @@ void main() {
       ];
       final forAlice = payloadFor(transcript, agent: agents.first);
       final aliceText = forAlice.map((line) => line['content']!).join('\n');
-      expect(aliceText, contains('[Your private earlier thought]: athought1'));
-      expect(aliceText, contains('[Your private earlier thought]: athought2'));
+      expect(aliceText, contains('note to self: athought1'));
+      expect(aliceText, contains('note to self: athought2'));
       expect(aliceText, isNot(contains('bthought1')));
 
       final forBob = payloadFor(transcript, agent: agents[1]);
       final bobText = forBob.map((line) => line['content']!).join('\n');
-      expect(bobText, contains('[Your private earlier thought]: bthought1'));
+      expect(bobText, contains('note to self: bthought1'));
       expect(bobText, isNot(contains('athought1')));
       expect(bobText, isNot(contains('athought2')));
     });
@@ -408,6 +436,20 @@ void main() {
           isFalse,
         );
       }
+    });
+
+    test('multi-line thoughts are flattened in history', () {
+      final payload = payloadFor([
+        ChatMessage(
+          agentName: 'Alice',
+          text: 'a1',
+          innerThought: 'plan A\nmore',
+        ),
+      ], agent: agents.first);
+      final companion = payload.firstWhere(
+        (line) => line['content']!.startsWith('note to self:'),
+      );
+      expect(companion['content'], 'note to self: plan A more');
     });
 
     test('a steer does not hide the consecutive-own nudge', () {

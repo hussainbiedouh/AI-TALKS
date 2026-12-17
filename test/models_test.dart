@@ -38,6 +38,102 @@ void main() {
     });
   });
 
+  group('ModelCatalog separators', () {
+    const catalog = ModelCatalog([
+      'deepseek-r1:free',
+      'deepseek-r1:paid',
+      'm2#high',
+      'plain',
+    ]);
+
+    test('parses variants from : and # ids', () {
+      expect(catalog.baseModels, ['deepseek-r1', 'm2', 'plain']);
+      expect(catalog.variantsOf('deepseek-r1'), ['free', 'paid']);
+      expect(catalog.variantsOf('m2'), ['high']);
+      expect(catalog.variantsOf('plain'), isEmpty);
+    });
+
+    test('resolve preserves the exact pulled id', () {
+      expect(catalog.resolve('deepseek-r1', 'free'), 'deepseek-r1:free');
+      expect(catalog.resolve('m2', 'high'), 'm2#high');
+      expect(catalog.resolve('plain', null), 'plain');
+    });
+
+    test('baseListedAlone only for bare ids', () {
+      expect(catalog.baseListedAlone('plain'), isTrue);
+      expect(catalog.baseListedAlone('deepseek-r1'), isFalse);
+    });
+
+    test('namespaced ids keep their slash', () {
+      const namespaced = ModelCatalog(['meta-llama/Llama-3:free']);
+      expect(namespaced.baseModels, ['meta-llama/Llama-3']);
+      expect(namespaced.variantsOf('meta-llama/Llama-3'), ['free']);
+      expect(
+        namespaced.resolve('meta-llama/Llama-3', 'free'),
+        'meta-llama/Llama-3:free',
+      );
+    });
+
+    test('split keeps the separator side semantics', () {
+      expect(ModelCatalog.split('m:free'), ('m', 'free'));
+      expect(ModelCatalog.split('m#high'), ('m', 'high'));
+      expect(ModelCatalog.split('m'), ('m', null));
+    });
+
+    test('a leading @ is part of the id', () {
+      const atPrefixed = ModelCatalog([
+        '@cf/meta/llama-3-8b-instruct',
+        'openai/gpt-4o:free',
+      ]);
+      expect(atPrefixed.baseModels, [
+        '@cf/meta/llama-3-8b-instruct',
+        'openai/gpt-4o',
+      ]);
+      expect(
+        atPrefixed.idsOf('@cf/meta/llama-3-8b-instruct'),
+        ['@cf/meta/llama-3-8b-instruct'],
+      );
+    });
+
+    test('trailing separators and multi-separator ids', () {
+      const edge = ModelCatalog(['m:', 'm:free:online', 'plain']);
+      expect(edge.baseModels, ['m', 'plain']);
+      expect(edge.variantsOf('m'), ['free:online']);
+      expect(edge.resolve('m', 'free:online'), 'm:free:online');
+    });
+
+    test('resolve keeps an already exact base', () {
+      const exact = ModelCatalog([]);
+      expect(exact.resolve('m:free', 'free'), 'm:free');
+    });
+
+    test('idsOf groups the full ids', () {
+      expect(catalog.idsOf('deepseek-r1'), [
+        'deepseek-r1:free',
+        'deepseek-r1:paid',
+      ]);
+    });
+  });
+
+  group('sanitizeThoughtLeaks', () {
+    test('drops marker lines and keeps the rest', () {
+      expect(
+        sanitizeThoughtLeaks('Hello\n[Your private earlier thought]: x'),
+        'Hello',
+      );
+      expect(sanitizeThoughtLeaks('Hello\nnote to self: x\ntail'), 'Hello\ntail');
+      expect(sanitizeThoughtLeaks('line [YOUR PRIVATE EARLIER THOUGHT]: x'), 'line');
+      expect(sanitizeThoughtLeaks('plain'), 'plain');
+      // Mid-line 'note to self:' is normal English: kept.
+      expect(
+        sanitizeThoughtLeaks('Sure. Note to self: ask later'),
+        'Sure. Note to self: ask later',
+      );
+      // Markdown-decorated marker lines are dropped whole.
+      expect(sanitizeThoughtLeaks('**note to self:** secret'), '');
+    });
+  });
+
   group('normalizeBaseUrl', () {
     test('trims and strips endpoint suffixes', () {
       expect(normalizeBaseUrl(' https://x/v1 '), 'https://x/v1');
@@ -59,6 +155,17 @@ void main() {
       expect(agent.wireModel, 'm1#high');
       agent.variant = '';
       expect(agent.wireModel, 'm1');
+    });
+
+    test('wireModel keeps an exact id and still appends otherwise', () {
+      expect(
+        AgentConfig(name: 'a', model: 'm:free', variant: 'free').wireModel,
+        'm:free',
+      );
+      expect(
+        AgentConfig(name: 'a', model: 'm', variant: 'free').wireModel,
+        'm#free',
+      );
     });
 
     test('JSON roundtrip', () {

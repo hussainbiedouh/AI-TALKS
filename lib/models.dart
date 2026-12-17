@@ -4,7 +4,7 @@ enum TurnOrder { sequential, random }
 
 class AgentConfig {
   String name;
-  String model; // base model id
+  String model; // base id, or the exact pulled id when a variant is set
   String? variant; // variant suffix, if applicable
   String? voiceName; // TTS voice name, null = platform default
   String? voiceLocale; // locale paired with voiceName
@@ -21,9 +21,14 @@ class AgentConfig {
 
   static const Object _unset = Object();
 
-  /// The model id as the API expects it: `model#variant` when a variant is set.
-  String get wireModel =>
-      (variant == null || variant!.isEmpty) ? model : '$model#$variant';
+  /// The model id as the API expects it: the exact id when [model] already
+  /// carries [variant] (any provider separator), else `model#variant`.
+  String get wireModel {
+    final suffix = variant;
+    if (suffix == null || suffix.isEmpty) return model;
+    if (ModelCatalog.carriesVariant(model, suffix)) return model;
+    return '$model#$suffix';
+  }
 
   Map<String, dynamic> toJson() => {
         'name': name,
@@ -240,12 +245,42 @@ class ModelCatalog {
 
   const ModelCatalog(this.ids);
 
-  /// Unique base ids (split at first '#'), order preserved.
+  /// Separators providers use between a base id and its variant. '/' is not
+  /// one: it is a namespace in most ids (e.g. 'meta-llama/Llama-3').
+  static const List<String> _variantSeparators = ['#', ':', '@'];
+
+  /// Whether [base] already ends with [suffix] behind a variant separator,
+  /// i.e. it is the exact pulled id.
+  static bool carriesVariant(String base, String suffix) {
+    if (suffix.isEmpty) return false;
+    final separatorAt = base.length - suffix.length - 1;
+    return separatorAt >= 0 &&
+        base.endsWith(suffix) &&
+        _variantSeparators.contains(base[separatorAt]);
+  }
+
+  /// Splits [id] at the earliest separator that has text on both sides.
+  /// variant is null when the id has none. '#' stays fully supported.
+  static (String base, String? variant) split(String id) {
+    final trimmed = id.trim();
+    var at = -1;
+    for (final separator in _variantSeparators) {
+      final index = trimmed.indexOf(separator);
+      // A leading '@' is part of the id ('@cf/meta/...'); a leading '#' or
+      // ':' just yields an empty base, which callers drop.
+      if (index < 0 || (index == 0 && separator == '@')) continue;
+      if (at < 0 || index < at) at = index;
+    }
+    if (at < 0) return (trimmed, null);
+    return (trimmed.substring(0, at), trimmed.substring(at + 1));
+  }
+
+  /// Unique base ids, order preserved.
   List<String> get baseModels {
     final seen = <String>{};
     final result = <String>[];
     for (final id in ids) {
-      final base = id.split('#').first;
+      final base = split(id).$1;
       if (base.isNotEmpty && seen.add(base)) result.add(base);
     }
     return result;
@@ -253,28 +288,80 @@ class ModelCatalog {
 
   /// Variant suffixes listed for [baseModel], e.g. ["high", "low"].
   List<String> variantsOf(String baseModel) {
-    final prefix = '${baseModel.trim()}#';
+    final base = baseModel.trim();
     final seen = <String>{};
     final result = <String>[];
     for (final id in ids) {
-      if (!id.startsWith(prefix)) continue;
-      final suffix = id.substring(prefix.length);
-      if (suffix.isNotEmpty && seen.add(suffix)) result.add(suffix);
+      final (idBase, variant) = split(id);
+      if (idBase == base &&
+          variant != null &&
+          variant.isNotEmpty &&
+          seen.add(variant)) {
+        result.add(variant);
+      }
     }
     return result;
+  }
+
+  /// Full ids belonging to [baseModel], e.g. ['m:free', 'm:paid'].
+  List<String> idsOf(String baseModel) {
+    final base = baseModel.trim();
+    return [
+      for (final id in ids)
+        if (split(id).$1 == base) id,
+    ];
   }
 
   /// Whether the catalog lists [baseModel] exactly, without a variant.
   bool baseListedAlone(String baseModel) => ids.contains(baseModel.trim());
 
-  /// Reconstructs the exact id to send: `base` or `base#variant`.
-  /// Returns null when [baseModel] is empty.
+  /// Reconstructs the exact id to send: the id exactly as pulled when the
+  /// catalog has it (any separator), else `base#variant`. Null for an empty
+  /// base.
   String? resolve(String baseModel, String? variant) {
     final base = baseModel.trim();
     if (base.isEmpty) return null;
     final suffix = variant?.trim();
-    return (suffix == null || suffix.isEmpty) ? base : '$base#$suffix';
+    if (suffix == null || suffix.isEmpty) return base;
+    // Already exact (e.g. loaded before any catalog): never double-append.
+    if (carriesVariant(base, suffix)) return base;
+    for (final id in ids) {
+      final (idBase, idVariant) = split(id);
+      if (idBase == base && idVariant == suffix) return id;
+    }
+    return '$base#$suffix';
   }
+}
+
+/// The bracketed marker used by older conversations: distinctive enough to
+/// strip wherever it appears.
+const String _legacyThoughtMarker = '[your private earlier thought]';
+
+/// The current marker, matched only as a line prefix (optionally after
+/// markdown decorations): 'note to self:' is also normal English.
+final RegExp _thoughtLine = RegExp(
+  r'^\s*(?:[-*>#]\s*|\*\*)*note to self:',
+  caseSensitive: false,
+);
+
+/// Removes echoed private-thought markers from [text] without touching the
+/// rest of the content.
+String sanitizeThoughtLeaks(String text) {
+  final kept = <String>[];
+  for (final line in text.split('\n')) {
+    if (_thoughtLine.hasMatch(line)) continue; // whole marker line
+    final at = line.toLowerCase().indexOf(_legacyThoughtMarker);
+    if (at < 0) {
+      kept.add(line);
+      continue;
+    }
+    final cleaned = line.substring(0, at).trimRight();
+    if (cleaned.isEmpty) continue;
+    kept.add(cleaned);
+  }
+  final joined = kept.join('\n');
+  // Leave untouched text byte-identical (indented code blocks matter).
+  return joined == text ? text : joined.trim();
 }
 
 String _stripEndpointSuffix(String value) {
