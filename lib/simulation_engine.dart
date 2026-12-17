@@ -62,8 +62,32 @@ class TurnPicker {
     final embedded = _tryParseReply(content.substring(start, end + 1));
     if (embedded != null) return embedded;
   }
+  // Broken two-part JSON (truncated, or no reply): salvage what is there so
+  // the private thought never becomes the visible reply.
+  final salvaged = _salvageTwoPart(content);
+  if (salvaged != null) return salvaged;
   // Legacy models answer with plain text.
   return (content, null);
+}
+
+(String, String?)? _salvageTwoPart(String content) {
+  final replyMatch =
+      RegExp(r'"reply"\s*:\s*"((?:[^"\\]|\\.)*)').firstMatch(content);
+  final thoughtMatch = RegExp(r'"inner-thought"\s*:\s*"((?:[^"\\]|\\.)*)')
+      .firstMatch(content);
+  if (replyMatch == null && thoughtMatch == null) return null;
+  final reply = _unescapeJson(replyMatch?.group(1) ?? '').trim();
+  final thought = _unescapeJson(thoughtMatch?.group(1) ?? '').trim();
+  if (reply.isEmpty && thought.isEmpty) return null;
+  return (reply, thought.isEmpty ? null : thought);
+}
+
+String _unescapeJson(String raw) {
+  try {
+    return jsonDecode('"$raw"') as String;
+  } catch (_) {
+    return raw;
+  }
 }
 
 (String reply, String? innerThought)? _tryParseReply(String candidate) {

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 
 import '../api_client.dart';
@@ -86,6 +87,7 @@ BoxDecoration _backdropFor(Brightness brightness, Color accent) {
 class _HomeScreenState extends State<HomeScreen> {
   final ScrollController _scrollController = ScrollController();
   final TextEditingController _steerController = TextEditingController();
+  List<String> _mentionOptions = const [];
   SettingsStore? _store;
   late final TtsService _tts;
   late final SimulationEngine _engine;
@@ -145,6 +147,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _engine.addListener(_onEngineChanged);
     _tts.currentLabel.addListener(_updateNotification);
     _keepAlive.onTogglePlayPause = _togglePause;
+    _steerController.addListener(_onSteerChanged);
     final injected = widget.store;
     if (injected != null) {
       _store = injected;
@@ -177,6 +180,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _tts.currentLabel.removeListener(_updateNotification);
     _tts.dispose();
     _scrollController.dispose();
+    _steerController.removeListener(_onSteerChanged);
     _steerController.dispose();
     _messageRevision.dispose();
     _running.dispose();
@@ -197,6 +201,97 @@ class _HomeScreenState extends State<HomeScreen> {
     if (!_engine.running || _steerController.text.trim().isEmpty) return;
     _engine.addSteer(_steerController.text);
     _steerController.clear();
+  }
+
+  /// Suggests agents while the caret sits in an @token.
+  void _onSteerChanged() {
+    final text = _steerController.text;
+    final selection = _steerController.selection;
+    // extentOffset is the real caret (baseOffset is the anchor).
+    final caret =
+        selection.isValid ? selection.extentOffset : text.length;
+    final beforeCaret =
+        caret >= 0 && caret <= text.length ? text.substring(0, caret) : text;
+    final at = beforeCaret.lastIndexOf('@');
+    // Only a token start counts: 'user@domain' is not a mention.
+    final isTokenStart = at >= 0 && (at == 0 || beforeCaret[at - 1].trim().isEmpty);
+    final options = <String>[];
+    if (isTokenStart) {
+      final query = beforeCaret.substring(at + 1).toLowerCase();
+      for (final agent in _engine.config?.agents ?? const <AgentConfig>[]) {
+        if (agent.name.toLowerCase().contains(query)) options.add(agent.name);
+      }
+    }
+    if (listEquals(options, _mentionOptions)) return;
+    setState(() => _mentionOptions = options);
+  }
+
+  /// Replaces the whole @token with the canonical mention.
+  void _insertMention(String name) {
+    final text = _steerController.text;
+    final selection = _steerController.selection;
+    final caret = selection.isValid ? selection.extentOffset : text.length;
+    if (caret < 0 || caret > text.length) return;
+    final at = text.substring(0, caret).lastIndexOf('@');
+    if (at < 0) return;
+    // Token end: the longest known name typed after '@', else the next space.
+    final names = [
+      for (final agent in _engine.config?.agents ?? const <AgentConfig>[])
+        agent.name,
+    ]..sort((a, b) => b.length.compareTo(a.length));
+    final after = text.substring(at + 1).toLowerCase();
+    var end = caret;
+    for (final candidate in names) {
+      if (after.startsWith(candidate.toLowerCase())) {
+        end = at + 1 + candidate.length;
+        break;
+      }
+    }
+    if (end == caret) {
+      while (end < text.length && text[end].trim().isNotEmpty) {
+        end++;
+      }
+    }
+    var tail = text.substring(end);
+    if (tail.startsWith(' ')) tail = tail.substring(1);
+    final mention = '@$name ';
+    final updated = text.substring(0, at) + mention + tail;
+    _steerController.value = TextEditingValue(
+      text: updated,
+      selection: TextSelection.collapsed(offset: at + mention.length),
+    );
+    setState(() => _mentionOptions = const []);
+  }
+
+  Widget _buildMentionSuggestions() {
+    final theme = Theme.of(context);
+    return Container(
+      margin: const EdgeInsets.only(bottom: 4),
+      constraints: const BoxConstraints(maxHeight: 160),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainer,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: theme.colorScheme.outlineVariant),
+      ),
+      child: ListView(
+        shrinkWrap: true,
+        padding: EdgeInsets.zero,
+        children: [
+          for (final name in _mentionOptions)
+            ListTile(
+              key: ValueKey('mention-$name'),
+              dense: true,
+              leading: Icon(
+                Icons.alternate_email,
+                size: 18,
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+              title: Text(name),
+              onTap: () => _insertMention(name),
+            ),
+        ],
+      ),
+    );
   }
 
   /// Tries every pulled model in order until one enhances the instructions.
@@ -906,7 +1001,12 @@ class _HomeScreenState extends State<HomeScreen> {
             final scheme = Theme.of(context).colorScheme;
             return Padding(
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
-              child: Container(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (_mentionOptions.isNotEmpty) _buildMentionSuggestions(),
+                  Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8),
                 decoration: BoxDecoration(
                   color: scheme.primary.withValues(alpha: 0.06),
@@ -941,6 +1041,8 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   ],
                 ),
+                  ),
+                ],
               ),
             );
           },

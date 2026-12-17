@@ -121,6 +121,7 @@ void _enlargeSurface(WidgetTester tester) {
 Future<FakeKeepAlive> _pumpRunningHome(
   WidgetTester tester, {
   bool reduceMotion = false,
+  int extraAgents = 0,
 }) async {
   _enlargeSurface(tester);
   _useInMemoryPrefs();
@@ -145,6 +146,10 @@ Future<FakeKeepAlive> _pumpRunningHome(
     ),
   ));
   await tester.pumpAndSettle();
+  for (var i = 0; i < extraAgents; i++) {
+    await tester.tap(find.byIcon(Icons.add));
+    await tester.pump();
+  }
   await tester.tap(find.text('Start simulation'));
   await tester.pump();
   await tester.pump();
@@ -1464,12 +1469,18 @@ void main() {
       await tester.pumpWidget(_wrap(
         MessageBubble(message: message, accent: Colors.purple, animate: false),
       ));
-      expect(find.byType(TweenAnimationBuilder<double>), findsNothing);
+      final static = tester.widget<TweenAnimationBuilder<double>>(
+          find.byType(TweenAnimationBuilder<double>));
+      expect(static.duration, Duration.zero);
+      expect(static.tween.begin, 1);
 
       await tester.pumpWidget(_wrap(
         MessageBubble(message: message, accent: Colors.purple),
       ));
-      expect(find.byType(TweenAnimationBuilder<double>), findsOneWidget);
+      final animated = tester.widget<TweenAnimationBuilder<double>>(
+          find.byType(TweenAnimationBuilder<double>));
+      expect(animated.duration, const Duration(milliseconds: 250));
+      expect(animated.tween.begin, 0);
     });
   });
 
@@ -1839,6 +1850,141 @@ void main() {
       keepAlive.onTogglePlayPause!();
       await tester.pump();
       expect(keepAlive.updates.length, updatesAfterStop);
+
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('thoughts survive a steer and the saved conversation',
+        (tester) async {
+      _enlargeSurface(tester);
+      _useInMemoryPrefs();
+      final store = await SettingsStore.load();
+      await store.setEndpoint('https://x/v1');
+      await store.setApiKey('key');
+      await store.setModels(['m1']);
+      final conversations = ConversationStore.open();
+      var calls = 0;
+      await tester.pumpWidget(MaterialApp(
+        home: HomeScreen(
+          store: store,
+          tts: TtsService(tts: FakeTts()),
+          keepAlive: FakeKeepAlive(),
+          conversations: conversations,
+          apiClientFactory: () => ApiClient(
+            endpoint: 'https://x/v1',
+            apiKey: 'k',
+            httpClient: MockClient((_) async {
+              calls++;
+              final content = calls == 1
+                  ? '{"reply":"r1","inner-thought":"thought one"}'
+                  : '{"reply":"r2","inner-thought":"thought two"}';
+              return http.Response(
+                jsonEncode({
+                  'choices': [
+                    {
+                      'message': {'content': content},
+                    },
+                  ],
+                }),
+                200,
+              );
+            }),
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+
+      // Short wait so the second turn fires quickly.
+      await tester.enterText(find.byKey(const ValueKey('wait-field')), '1');
+      await tester.tap(find.text('Start simulation'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(find.text('Inner thought'), findsOneWidget);
+      await tester.enterText(find.byKey(const ValueKey('steer-field')), 'go on');
+      await tester.tap(find.byKey(const ValueKey('steer-send')));
+      await tester.pump();
+
+      // Let the next turn run.
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(find.text('Inner thought'), findsNWidgets(2));
+      final toggles = find.byKey(const ValueKey('inner-thought-toggle'));
+      await tester.tap(toggles.first);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('thought one'), findsOneWidget);
+      await tester.tap(toggles.last);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('thought two'), findsOneWidget);
+
+      // An expanded thought stays expanded after a steer.
+      await tester.enterText(
+          find.byKey(const ValueKey('steer-field')), 'another steer');
+      await tester.tap(find.byKey(const ValueKey('steer-send')));
+      await tester.pump();
+      expect(find.text('thought one'), findsOneWidget);
+      // The newest bubble is rebuilt without its entrance wrapper: it must
+      // not remount and collapse its expanded thought.
+      expect(find.text('thought two'), findsOneWidget);
+
+      // Conversation JSON keeps both.
+      await tester.pumpWidget(const SizedBox());
+      final saved = await conversations.listNewestFirst();
+      final thoughts = [
+        for (final message in saved.single.messages)
+          if (message.innerThought != null) message.innerThought,
+      ];
+      expect(thoughts, ['thought one', 'thought two']);
+
+      // Reopening the saved conversation restores both chips.
+      await tester.pumpWidget(MaterialApp(
+        home: HomeScreen(
+          store: store,
+          tts: TtsService(tts: FakeTts()),
+          keepAlive: FakeKeepAlive(),
+          conversations: conversations,
+        ),
+      ));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(Icons.menu));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(saved.single.title).first);
+      await tester.pumpAndSettle();
+      expect(find.text('Inner thought'), findsNWidgets(2));
+    });
+
+    testWidgets('typing @ suggests agents and inserts the mention',
+        (tester) async {
+      await _pumpRunningHome(tester, extraAgents: 1);
+
+      final field = find.byKey(const ValueKey('steer-field'));
+      await tester.enterText(field, '@ag');
+      await tester.pump();
+      expect(find.byKey(const ValueKey('mention-Agent 1')), findsOneWidget);
+      expect(find.byKey(const ValueKey('mention-Agent 2')), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('mention-Agent 2')));
+      await tester.pump();
+      expect(tester.widget<TextField>(field).controller!.text, '@Agent 2 ');
+      expect(find.byKey(const ValueKey('mention-Agent 1')), findsNothing);
+
+      // Mid-token caret: the whole token is replaced, not just @..caret.
+      await tester.enterText(field, '@Agent 1 hello');
+      final controller = tester.widget<TextField>(field).controller!;
+      controller.selection = const TextSelection.collapsed(offset: 3);
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('mention-Agent 2')));
+      await tester.pump();
+      expect(controller.text, '@Agent 2 hello');
+
+      // An email address is not a mention.
+      await tester.enterText(field, 'john@ag');
+      await tester.pump();
+      expect(find.byKey(const ValueKey('mention-Agent 1')), findsNothing);
 
       await tester.pumpWidget(const SizedBox());
     });

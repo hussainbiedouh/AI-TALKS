@@ -183,24 +183,25 @@ class MessageBubble extends StatelessWidget {
           ? Directionality(textDirection: TextDirection.rtl, child: content)
           : content,
     );
-    // One-shot entrance: fades and slides up, then settles for good.
+    // One-shot entrance for the newest bubble only. The wrapper stays in the
+    // tree when animate flips off: swapping it for the bare bubble would
+    // remount the subtree and collapse an expanded inner thought.
     return RepaintBoundary(
-      child: animate
-          ? TweenAnimationBuilder<double>(
-              tween: Tween<double>(begin: 0, end: 1),
-              duration:
-                  motionDuration(context, const Duration(milliseconds: 250)),
-              curve: Curves.easeOutCubic,
-              builder: (context, t, child) => Opacity(
-                opacity: t,
-                child: Transform.translate(
-                  offset: Offset(0, 8 * (1 - t)),
-                  child: child,
-                ),
-              ),
-              child: bubble,
-            )
-          : bubble,
+      child: TweenAnimationBuilder<double>(
+        tween: Tween<double>(begin: animate ? 0 : 1, end: 1),
+        duration: animate
+            ? motionDuration(context, const Duration(milliseconds: 250))
+            : Duration.zero,
+        curve: Curves.easeOutCubic,
+        builder: (context, t, child) => Opacity(
+          opacity: t,
+          child: Transform.translate(
+            offset: Offset(0, 8 * (1 - t)),
+            child: child,
+          ),
+        ),
+        child: bubble,
+      ),
     );
   }
 

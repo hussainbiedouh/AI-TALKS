@@ -162,6 +162,26 @@ void main() {
   });
 
   group('Conversation JSON', () {
+    test('keeps thoughts around a steer', () {
+      final conversation = Conversation(
+        id: 'c1',
+        title: 't',
+        createdAt: DateTime(2026, 1, 1),
+        updatedAt: DateTime(2026, 1, 1),
+        config: RunConfig(),
+        messages: [
+          ChatMessage(agentName: 'A', text: 'r1', innerThought: 't1'),
+          ChatMessage(text: 'steer', isSteer: true),
+          ChatMessage(agentName: 'A', text: 'r2', innerThought: 't2'),
+        ],
+      );
+      final restored = Conversation.fromJson(conversation.toJson());
+      expect(
+        restored.messages.map((message) => message.innerThought),
+        ['t1', null, 't2'],
+      );
+    });
+
     test('roundtrips config and messages', () {
       final conversation = Conversation(
         id: 'c1',

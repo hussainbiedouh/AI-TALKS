@@ -169,6 +169,19 @@ void main() {
       expect(thought, 'secret');
     });
 
+    test('a broken two-part JSON never exposes the thought', () {
+      final (reply, thought) =
+          parseAgentReply('{"reply":"Hi","inner-thought":"secret plan');
+      expect(reply, 'Hi');
+      expect(thought, 'secret plan');
+      expect(reply, isNot(contains('secret')));
+
+      final (noReply, noReplyThought) =
+          parseAgentReply('{"inner-thought":"secret"}');
+      expect(noReply, isEmpty);
+      expect(noReplyThought, 'secret');
+    });
+
     test('recovers JSON embedded in prose', () {
       expect(
         parseAgentReply('Sure! {"reply":"Fenced","inner-thought":"t"} done'),
@@ -317,6 +330,33 @@ void main() {
       final bobLine =
           payload.firstWhere((line) => line['content'] == 'Bob: b1');
       expect(bobLine['role'], 'user');
+    });
+
+    test('keeps every own thought and drops others', () {
+      final transcript = [
+        ChatMessage(
+          agentName: 'Alice',
+          text: 'a1',
+          innerThought: 'athought1',
+        ),
+        ChatMessage(agentName: 'Bob', text: 'b1', innerThought: 'bthought1'),
+        ChatMessage(
+          agentName: 'Alice',
+          text: 'a2',
+          innerThought: 'athought2',
+        ),
+      ];
+      final forAlice = payloadFor(transcript, agent: agents.first);
+      final aliceText = forAlice.map((line) => line['content']!).join('\n');
+      expect(aliceText, contains('[Your private earlier thought]: athought1'));
+      expect(aliceText, contains('[Your private earlier thought]: athought2'));
+      expect(aliceText, isNot(contains('bthought1')));
+
+      final forBob = payloadFor(transcript, agent: agents[1]);
+      final bobText = forBob.map((line) => line['content']!).join('\n');
+      expect(bobText, contains('[Your private earlier thought]: bthought1'));
+      expect(bobText, isNot(contains('athought1')));
+      expect(bobText, isNot(contains('athought2')));
     });
 
     test('a targeted steer reaches only its agent', () {
