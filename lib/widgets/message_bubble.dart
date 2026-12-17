@@ -104,6 +104,7 @@ class MessageBubble extends StatelessWidget {
     final trimmed = name.trim();
     final initial = trimmed.isEmpty ? '?' : trimmed[0].toUpperCase();
     final rtl = isRtlText(message.text);
+    final thought = message.innerThought?.trim();
     final content = Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -142,6 +143,13 @@ class MessageBubble extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 4),
+              if (thought != null && thought.isNotEmpty) ...[
+                _InnerThought(
+                  key: ValueKey<String>('${message.at}|$thought'),
+                  thought: thought,
+                ),
+                const SizedBox(height: 2),
+              ],
               // Plain tinted surface: no blur or shader per bubble, so
               // scrolling stays cheap.
               Container(
@@ -276,6 +284,87 @@ MarkdownStyleSheet _markdownStyleSheet(ThemeData theme, {required bool rtl}) {
       ),
     ),
   );
+}
+
+/// Collapsed thought chip above the reply; expands to an italic panel.
+class _InnerThought extends StatefulWidget {
+  const _InnerThought({super.key, required this.thought});
+
+  final String thought;
+
+  @override
+  State<_InnerThought> createState() => _InnerThoughtState();
+}
+
+class _InnerThoughtState extends State<_InnerThought> {
+  bool _expanded = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        InkWell(
+          key: const ValueKey('inner-thought-toggle'),
+          borderRadius: BorderRadius.circular(8),
+          onTap: () => setState(() => _expanded = !_expanded),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  _expanded ? Icons.expand_less : Icons.psychology_outlined,
+                  size: 14,
+                  color: scheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  'Inner thought',
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        AnimatedSize(
+          duration: motionDuration(context, const Duration(milliseconds: 200)),
+          alignment: AlignmentDirectional.topStart,
+          child: _expanded
+              ? Container(
+                  key: const ValueKey('inner-thought-panel'),
+                  margin: const EdgeInsets.only(top: 4),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  decoration: BoxDecoration(
+                    color:
+                        scheme.surfaceContainerHighest.withValues(alpha: 0.7),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: scheme.outlineVariant),
+                  ),
+                  child: Directionality(
+                    textDirection: isRtlText(widget.thought)
+                        ? TextDirection.rtl
+                        : TextDirection.ltr,
+                    child: Text(
+                      widget.thought,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        fontStyle: FontStyle.italic,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                )
+              : const SizedBox.shrink(),
+        ),
+      ],
+    );
+  }
 }
 
 /// Human steering directive: right-aligned, labelled, tinted like an

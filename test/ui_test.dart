@@ -1363,6 +1363,32 @@ void main() {
       expect(find.byType(CircleAvatar), findsNothing);
     });
 
+    testWidgets('inner thought is collapsed until tapped', (tester) async {
+      final message = ChatMessage(
+        agentName: 'Alice',
+        text: 'Hello',
+        innerThought: 'Hmm, careful',
+      );
+      await tester.pumpWidget(_wrap(
+        MessageBubble(message: message, accent: Colors.purple),
+      ));
+      expect(find.text('Inner thought'), findsOneWidget);
+      expect(find.text('Hmm, careful'), findsNothing);
+
+      await tester.tap(find.byKey(const ValueKey('inner-thought-toggle')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('inner-thought-panel')), findsOneWidget);
+      expect(find.text('Hmm, careful'), findsOneWidget);
+    });
+
+    testWidgets('no thought chip without a thought', (tester) async {
+      final message = ChatMessage(agentName: 'Alice', text: 'Hello');
+      await tester.pumpWidget(_wrap(
+        MessageBubble(message: message, accent: Colors.purple),
+      ));
+      expect(find.text('Inner thought'), findsNothing);
+    });
+
     testWidgets('bubble corners tuck toward the speaker side',
         (tester) async {
       BorderRadius radiusOf(WidgetTester tester, Finder content) {

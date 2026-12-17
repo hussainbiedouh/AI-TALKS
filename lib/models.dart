@@ -194,12 +194,17 @@ class ChatMessage {
   /// A human directive injected mid-run: not an agent turn.
   final bool isSteer;
 
+  /// The agent's private reasoning: shown to its owner only, never to other
+  /// agents and never spoken.
+  final String? innerThought;
+
   ChatMessage({
     this.agentName,
     required this.text,
     DateTime? at,
     this.isError = false,
     this.isSteer = false,
+    this.innerThought,
   }) : at = at ?? DateTime.now();
 
   Map<String, dynamic> toJson() => {
@@ -208,6 +213,8 @@ class ChatMessage {
         'at': at.toIso8601String(),
         'isError': isError,
         'isSteer': isSteer,
+        if (innerThought != null && innerThought!.isNotEmpty)
+          'innerThought': innerThought,
       };
 
   factory ChatMessage.fromJson(Map<String, dynamic> json) => ChatMessage(
@@ -216,6 +223,7 @@ class ChatMessage {
         at: DateTime.tryParse(json['at'] as String? ?? ''),
         isError: json['isError'] as bool? ?? false,
         isSteer: json['isSteer'] as bool? ?? false,
+        innerThought: json['innerThought'] as String?,
       );
 }
 

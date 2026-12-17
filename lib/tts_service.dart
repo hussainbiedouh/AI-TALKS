@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:collection';
 
 import 'package:flutter/foundation.dart'
@@ -52,9 +53,17 @@ class _SpeechItem {
 /// Queued TTS wrapper. Callers never await speech: [enqueue] returns
 /// immediately and utterances play FIFO in the background.
 class TtsService {
-  TtsService({FlutterTts? tts}) : _tts = tts ?? FlutterTts();
+  TtsService({
+    FlutterTts? tts,
+    Duration platformTimeout = const Duration(seconds: 3),
+  })  : _tts = tts ?? FlutterTts(),
+        _platformTimeout = platformTimeout;
 
   final FlutterTts _tts;
+
+  /// Bound on best-effort platform calls: a hung engine must never keep TTS
+  /// uninitialized or stall the speech queue forever.
+  final Duration _platformTimeout;
   final Queue<_SpeechItem> _queue = Queue<_SpeechItem>();
   bool _enabled = false;
   bool _speaking = false;
@@ -76,7 +85,14 @@ class TtsService {
 
   Future<void> init() async {
     if (_initialized) return;
-    await _tts.awaitSpeakCompletion(false);
+    // Best effort: a failing or hanging platform call must not leave TTS
+    // permanently dead. Items enqueued meanwhile wait in the queue and pump
+    // once init completes.
+    try {
+      await _tts.awaitSpeakCompletion(false).timeout(_platformTimeout);
+    } catch (_) {
+      // The queue still works from the completion handlers below.
+    }
     _tts.setCompletionHandler(_onUtteranceDone);
     _tts.setCancelHandler(_onUtteranceDone);
     _tts.setErrorHandler((dynamic message) => _onUtteranceDone());
@@ -89,7 +105,7 @@ class TtsService {
   /// Returns [] when the platform cannot list them.
   Future<List<TtsVoice>> getVoices() async {
     try {
-      final raw = await _tts.getVoices;
+      final raw = await _tts.getVoices.timeout(_platformTimeout);
       if (raw is! List) return <TtsVoice>[];
       final seen = <String>{};
       final voices = <TtsVoice>[];
@@ -120,7 +136,7 @@ class TtsService {
   /// it after a custom voice was applied. Best effort.
   Future<void> _captureDefaultVoice() async {
     try {
-      final raw = await _tts.getDefaultVoice;
+      final raw = await _tts.getDefaultVoice.timeout(_platformTimeout);
       if (raw is Map) {
         final name = raw['name'];
         if (name is String && name.isNotEmpty) {
@@ -232,7 +248,10 @@ class TtsService {
       if (speed != null) await _trySetSpeechRate(platformSpeechRate(speed));
       if (generation != _generation || _disposed) return;
       if (!_enabled && !item.isPreview) return;
-      await _tts.speak(item.text);
+      await _tts.speak(item.text).timeout(_platformTimeout);
+    } on TimeoutException {
+      // A wedged engine would otherwise keep _speaking true forever.
+      _onUtteranceDone();
     } catch (_) {
       _onUtteranceDone();
     }
@@ -241,7 +260,9 @@ class TtsService {
   /// A voice the platform rejects must never stall the queue.
   Future<bool> _trySetVoice(String name, String locale) async {
     try {
-      await _tts.setVoice({'name': name, 'locale': locale});
+      await _tts
+          .setVoice({'name': name, 'locale': locale})
+          .timeout(_platformTimeout);
       return true;
     } catch (_) {
       return false;
@@ -251,7 +272,7 @@ class TtsService {
   /// A rate the platform rejects must never stall the queue.
   Future<void> _trySetSpeechRate(double rate) async {
     try {
-      await _tts.setSpeechRate(rate);
+      await _tts.setSpeechRate(rate).timeout(_platformTimeout);
     } catch (_) {
       // A rejected rate falls back to the platform's current rate.
     }

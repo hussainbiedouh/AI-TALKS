@@ -134,6 +134,7 @@ void main() {
         at: DateTime(2026, 1, 2, 12, 5),
         isError: true,
         isSteer: true,
+        innerThought: 'private reasoning',
       );
       final restored = ChatMessage.fromJson(message.toJson());
       expect(restored.agentName, 'Alice');
@@ -141,6 +142,12 @@ void main() {
       expect(restored.at, DateTime(2026, 1, 2, 12, 5));
       expect(restored.isError, isTrue);
       expect(restored.isSteer, isTrue);
+      expect(restored.innerThought, 'private reasoning');
+    });
+
+    test('an empty thought is not serialized', () {
+      final json = ChatMessage(text: 'hi', innerThought: '').toJson();
+      expect(json.containsKey('innerThought'), isFalse);
     });
 
     test('missing fields default safely', () {

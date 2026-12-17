@@ -80,6 +80,30 @@ class FakeTts extends FlutterTts {
   void finishUtterance() => onComplete?.call();
 }
 
+/// Platform voice queries that never answer.
+/// speak() acknowledges nothing: only the timeout can free the queue.
+class HangingSpeakTts extends FakeTts {
+  @override
+  Future<dynamic> speak(String text, {bool focus = false}) {
+    spoken.add(text);
+    return Completer<dynamic>().future;
+  }
+}
+
+class HangingInitTts extends FakeTts {
+  @override
+  Future<dynamic> awaitSpeakCompletion(bool awaitCompletion) =>
+      Completer<dynamic>().future;
+}
+
+class HangingVoicesTts extends FakeTts {
+  @override
+  Future<dynamic> get getDefaultVoice => Completer<dynamic>().future;
+
+  @override
+  Future<dynamic> get getVoices => Completer<dynamic>().future;
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -92,6 +116,62 @@ void main() {
   });
 
   tearDown(() => service.dispose());
+
+  test('init finishes and speech works when voice queries hang', () async {
+    final hanging = HangingVoicesTts();
+    final fast = TtsService(
+      tts: hanging,
+      platformTimeout: const Duration(milliseconds: 20),
+    );
+    addTearDown(fast.dispose);
+
+    await fast.init().timeout(const Duration(seconds: 2));
+    await fast.setEnabled(true);
+    fast.enqueue('hello');
+
+    expect(hanging.spoken, ['hello']);
+  });
+
+  test('init survives a hanging speak-completion setup', () async {
+    final hanging = HangingInitTts();
+    final fast = TtsService(
+      tts: hanging,
+      platformTimeout: const Duration(milliseconds: 20),
+    );
+    addTearDown(fast.dispose);
+
+    await fast.init().timeout(const Duration(seconds: 2));
+    await fast.setEnabled(true);
+    fast.enqueue('hello');
+
+    expect(hanging.spoken, ['hello']);
+  });
+
+  test('a hung speak does not silence the queue', () async {
+    final hanging = HangingSpeakTts();
+    final fast = TtsService(
+      tts: hanging,
+      platformTimeout: const Duration(milliseconds: 20),
+    );
+    addTearDown(fast.dispose);
+    await fast.init();
+    await fast.setEnabled(true);
+
+    fast.enqueue('a');
+    fast.enqueue('b');
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+
+    expect(hanging.spoken, ['a', 'b']); // 'a' timed out, 'b' got its turn
+  });
+
+  test('getVoices returns empty when the platform hangs', () async {
+    final fast = TtsService(
+      tts: HangingVoicesTts(),
+      platformTimeout: const Duration(milliseconds: 20),
+    );
+    addTearDown(fast.dispose);
+    expect(await fast.getVoices(), isEmpty);
+  });
 
   test('enqueue does nothing while disabled', () async {
     await service.init();

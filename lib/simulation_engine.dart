@@ -50,6 +50,43 @@ class TurnPicker {
   }
 }
 
+/// Splits a model answer into the spoken reply and the private thought.
+/// Accepts the two-part JSON format; anything else is a legacy plain reply.
+(String reply, String? innerThought) parseAgentReply(String content) {
+  final direct = _tryParseReply(content);
+  if (direct != null) return direct;
+  // Models often wrap the JSON in a fence or a sentence: try the first {...}.
+  final start = content.indexOf('{');
+  final end = content.lastIndexOf('}');
+  if (start >= 0 && end > start) {
+    final embedded = _tryParseReply(content.substring(start, end + 1));
+    if (embedded != null) return embedded;
+  }
+  // Legacy models answer with plain text.
+  return (content, null);
+}
+
+(String reply, String? innerThought)? _tryParseReply(String candidate) {
+  try {
+    final decoded = jsonDecode(candidate.trim());
+    if (decoded is Map && decoded['reply'] is String) {
+      final reply = (decoded['reply'] as String).trim();
+      final thought = decoded['inner-thought'];
+      final normalizedThought =
+          thought is String && thought.trim().isNotEmpty ? thought.trim() : null;
+      // An empty reply must not fall back to the raw JSON: it holds the
+      // thought, which is private.
+      if (reply.isEmpty) {
+        return normalizedThought == null ? null : ('', normalizedThought);
+      }
+      return (reply, normalizedThought);
+    }
+  } catch (_) {
+    // Not JSON: the caller falls back.
+  }
+  return null;
+}
+
 /// Builds the OpenAI-style message list for [agent]'s next turn from the transcript.
 List<Map<String, String>> buildChatPayload({
   required AgentConfig agent,
@@ -73,7 +110,13 @@ List<Map<String, String>> buildChatPayload({
         'agent, and never reply to yourself.\n'
         'You are ${agent.name} on every turn, even when your own words '
         'appear earlier in the transcript.')
-    ..write('\nReply with your message only - no name prefix, no meta commentary.');
+    ..write('\nReply with your message only - no name prefix, no meta commentary.')
+    ..write('\nReply format - output ONLY valid JSON with exactly two string '
+        'fields:\n'
+        '{"reply": "<what your character says aloud>", "inner-thought": '
+        '"<your private thought, visible only to you>"}\n'
+        'The inner-thought is private: never reveal it to others and never '
+        'mention it in your reply.');
 
   final messages = <Map<String, String>>[
     {'role': 'system', 'content': system.toString()},
@@ -97,10 +140,22 @@ List<Map<String, String>> buildChatPayload({
       continue;
     }
     final isOwn = message.agentName == agent.name;
-    messages.add({
-      'role': isOwn ? 'assistant' : 'user',
-      'content': isOwn ? message.text : '${message.agentName}: ${message.text}',
-    });
+    if (!isOwn) {
+      messages.add({
+        'role': 'user',
+        'content': '${message.agentName}: ${message.text}',
+      });
+      continue;
+    }
+    messages.add({'role': 'assistant', 'content': message.text});
+    // A thought is visible to its owner only, as a marked companion line.
+    final thought = message.innerThought?.trim();
+    if (thought != null && thought.isNotEmpty) {
+      messages.add({
+        'role': 'assistant',
+        'content': '[Your private earlier thought]: $thought',
+      });
+    }
   }
 
   // Steer lines are not agent lines: the nudge looks at the last agent one.
@@ -436,7 +491,8 @@ class SimulationEngine extends ChangeNotifier {
               messages: payload,
             );
       if (generation != _generation) return;
-      _onSuccess(agent, text);
+      final (reply, innerThought) = parseAgentReply(text);
+      _onSuccess(agent, reply, innerThought);
     } on ApiFailure catch (failure) {
       if (generation != _generation) return;
       _onFailure(failure);
@@ -520,21 +576,26 @@ class SimulationEngine extends ChangeNotifier {
     return null;
   }
 
-  void _onSuccess(AgentConfig agent, String text) {
+  void _onSuccess(AgentConfig agent, String reply, String? innerThought) {
     if (!_running) return;
     final generation = _generation;
-    _messages.add(ChatMessage(agentName: agent.name, text: text));
+    _messages.add(ChatMessage(
+      agentName: agent.name,
+      text: reply,
+      innerThought: innerThought,
+    ));
     _backoff.reset();
     _retryAttempt = 0;
     _retrySecondsRemaining = 0;
     _statusDetail = null;
     // Fire-and-forget: speech must never delay the simulation.
+    // Only the reply is spoken; the thought stays private.
     _tts.enqueue(
-      text,
+      reply,
       voiceName: agent.voiceName,
       voiceLocale: agent.voiceLocale,
       speed: agent.voiceSpeed,
-      displayLabel: '${agent.name}: $text',
+      displayLabel: '${agent.name}: $reply',
     );
     _pickNextAgent();
 

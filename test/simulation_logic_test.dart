@@ -128,6 +128,55 @@ void main() {
     });
   });
 
+  group('parseAgentReply', () {
+    test('parses the two-part JSON', () {
+      final (reply, thought) =
+          parseAgentReply('{"reply":"Hi","inner-thought":"Be brief"}');
+      expect(reply, 'Hi');
+      expect(thought, 'Be brief');
+    });
+
+    test('accepts JSON without a thought', () {
+      final (reply, thought) = parseAgentReply('{"reply":"Hi"}');
+      expect(reply, 'Hi');
+      expect(thought, isNull);
+    });
+
+    test('falls back to raw text for legacy or malformed output', () {
+      expect(parseAgentReply('plain reply').$1, 'plain reply');
+      expect(parseAgentReply('plain reply').$2, isNull);
+      expect(
+        parseAgentReply('{"thought":"no reply"}').$1,
+        '{"thought":"no reply"}',
+      );
+      expect(parseAgentReply('{not json').$1, '{not json');
+    });
+
+    test('normalizes fields and rejects an empty reply', () {
+      expect(
+        parseAgentReply('{"reply":" Hi ","inner-thought":"  "}'),
+        ('Hi', null),
+      );
+      expect(parseAgentReply('{"reply": 5}').$1, '{"reply": 5}');
+      expect(parseAgentReply('42').$1, '42');
+    });
+
+    test('an empty reply never echoes the raw JSON thought', () {
+      final (reply, thought) =
+          parseAgentReply('{"reply":"  ","inner-thought":"secret"}');
+      expect(reply, isEmpty);
+      expect(reply, isNot(contains('secret')));
+      expect(thought, 'secret');
+    });
+
+    test('recovers JSON embedded in prose', () {
+      expect(
+        parseAgentReply('Sure! {"reply":"Fenced","inner-thought":"t"} done'),
+        ('Fenced', 't'),
+      );
+    });
+  });
+
   group('buildChatPayload', () {
     final agents = [
       AgentConfig(name: 'Alice', model: 'm1'),
@@ -252,6 +301,24 @@ void main() {
       );
     });
 
+    test('inner thoughts stay private to their owner', () {
+      final payload = payloadFor([
+        ChatMessage(
+          agentName: 'Alice',
+          text: 'a1',
+          innerThought: 'alice secret',
+        ),
+        ChatMessage(agentName: 'Bob', text: 'b1', innerThought: 'bob secret'),
+      ], agent: agents.first); // Alice
+      final contents = payload.map((line) => line['content']!).join('\n');
+      expect(contents, contains('[Your private earlier thought]: alice secret'));
+      expect(contents, isNot(contains('bob secret')));
+      // Bob's line is only his reply, never his thought.
+      final bobLine =
+          payload.firstWhere((line) => line['content'] == 'Bob: b1');
+      expect(bobLine['role'], 'user');
+    });
+
     test('a steer does not hide the consecutive-own nudge', () {
       final payload = payloadFor([
         ChatMessage(agentName: 'Alice', text: 'part 1'),
@@ -350,6 +417,46 @@ void main() {
       final count = engine.messages.length;
       await Future<void>.delayed(const Duration(milliseconds: 20));
       expect(engine.messages.length, count);
+    });
+
+    test('a two-part reply speaks only the reply', () async {
+      final fakeTts = FakeTts();
+      final tts = TtsService(tts: fakeTts);
+      await tts.init();
+      await tts.setEnabled(true);
+      addTearDown(tts.dispose);
+      final engine = SimulationEngine(
+        clientFactory: () => ApiClient(
+          endpoint: 'https://x/v1',
+          apiKey: 'k',
+          httpClient: MockClient((_) async => http.Response(
+                jsonEncode({
+                  'choices': [
+                    {
+                      'message': {
+                        'content':
+                            '{"reply":"Hi there","inner-thought":"Keep it short"}',
+                      },
+                    },
+                  ],
+                }),
+                200,
+              )),
+        ),
+        tts: tts,
+      );
+      addTearDown(engine.dispose);
+
+      engine.start(RunConfig(
+        agents: [AgentConfig(name: 'Alice', model: 'm1')],
+        waitBetweenCallsSeconds: 60,
+      ));
+      await waitUntil(() => engine.messages.isNotEmpty);
+
+      expect(engine.messages.single.text, 'Hi there');
+      expect(engine.messages.single.innerThought, 'Keep it short');
+      expect(fakeTts.spoken, ['Hi there']); // never the thought
+      engine.stop();
     });
 
     test('addSteer injects a directive without a turn or speech', () async {
